@@ -1,6 +1,7 @@
 //! The writers: C++ `VertexPropertyWriter` and `EdgeChunkWriter` (`arrow/chunk_writer.cc`), with
 //! what C++'s `EdgesBuilder::Dump` adds — a count and an offset chunk for every part, empty or not.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, UInt64Array};
@@ -171,18 +172,34 @@ pub async fn write_vertices(
     batches: &[RecordBatch],
     options: &Options,
 ) -> Result<u64, Error> {
-    let mut writer = VertexWriter::new(store, root, info, options)?;
+    let mut writer = VertexWriter::new(store, root, info, 0, options)?;
     for batch in batches {
         writer.write(batch).await?;
     }
-    writer.finish().await
+    let count = writer.finish().await?;
+    write_vertex_count(store, root, info, count).await?;
+    Ok(count)
+}
+
+/// **Writes a vertex type's count**, `vertex_count`, once every chunk is written. C++
+/// `VertexPropertyWriter::WriteVerticesNum`.
+pub async fn write_vertex_count(
+    store: &dyn ObjectStore,
+    root: &Path,
+    info: &VertexInfo,
+    count: u64,
+) -> Result<(), Error> {
+    put_count(store, root, &paths::vertex_count(info), count).await
 }
 
 /// **Writes a vertex type's logical table from a stream of batches**, a chunk as soon as it is
 /// full, so it holds at most one chunk of rows. The rows are the vertices in order, across every
 /// call: the first row of a batch is the vertex after the last row of the batch before. What a
-/// batch holds is as for [`write_vertices`]. [`finish`](Self::finish) writes the last chunk and
-/// the `vertex_count`.
+/// batch holds is as for [`write_vertices`]. [`finish`](Self::finish) writes the last chunk.
+///
+/// It starts at chunk `start_chunk`, so the first row is vertex `start_chunk * chunk_size`:
+/// writers of disjoint ranges of chunks can run apart, each ending on a chunk boundary but the
+/// last. [`write_vertex_count`] writes the count once they all have.
 pub struct VertexWriter<'a> {
     store: &'a dyn ObjectStore,
     root: Path,
@@ -199,7 +216,8 @@ pub struct VertexWriter<'a> {
 }
 
 impl<'a> VertexWriter<'a> {
-    /// A writer for `info`'s table under `root`; nothing is written until a chunk is full.
+    /// A writer for `info`'s table under `root` from chunk `start_chunk` on; nothing is written
+    /// until a chunk is full.
     ///
     /// # Errors
     ///
@@ -208,6 +226,7 @@ impl<'a> VertexWriter<'a> {
         store: &'a dyn ObjectStore,
         root: &Path,
         info: &'a VertexInfo,
+        start_chunk: u64,
         options: &'a Options,
     ) -> Result<Self, Error> {
         info.validate()?;
@@ -222,7 +241,7 @@ impl<'a> VertexWriter<'a> {
             options,
             at,
             count: 0,
-            chunk: 0,
+            chunk: start_chunk,
             pending: Vec::new(),
             pending_rows: 0,
         })
@@ -294,7 +313,7 @@ impl<'a> VertexWriter<'a> {
         Ok(())
     }
 
-    /// Writes the last chunk and the `vertex_count`, and returns the count.
+    /// Writes the last chunk, and returns the number of vertices written.
     ///
     /// # Errors
     ///
@@ -303,13 +322,6 @@ impl<'a> VertexWriter<'a> {
         if self.pending_rows > 0 {
             self.flush(self.pending_rows).await?;
         }
-        put_count(
-            self.store,
-            &self.root,
-            &paths::vertex_count(self.info),
-            self.count,
-        )
-        .await?;
         Ok(self.count)
     }
 }
@@ -352,7 +364,7 @@ pub async fn write_edges(
     batches: &[RecordBatch],
     options: &Options,
 ) -> Result<u64, Error> {
-    let mut writer = EdgeWriter::new(store, root, info, adj_list_type, vertex_count, options)?;
+    let mut writer = EdgeWriter::new(store, root, info, adj_list_type, 0..vertex_count, options)?;
     let table = one(&writer.at, batches)?;
     // A stable sort, by the aligned end for an ordered list and by its part for an unordered
     // one. A key that is not an id column is left for the writer to refuse.
@@ -373,7 +385,26 @@ pub async fn write_edges(
         _ => table,
     };
     writer.write(&sorted).await?;
-    writer.finish().await
+    let edges = writer.finish().await?;
+    write_edge_vertex_count(store, root, info, adj_list_type, vertex_count).await?;
+    Ok(edges)
+}
+
+/// **Writes the count of the vertices an adjacency list is aligned by**, once every part is
+/// written. C++ `EdgeChunkWriter::WriteVerticesNum`.
+pub async fn write_edge_vertex_count(
+    store: &dyn ObjectStore,
+    root: &Path,
+    info: &EdgeInfo,
+    adj_list_type: AdjListType,
+    count: u64,
+) -> Result<(), Error> {
+    let adj = info
+        .adj_lists
+        .iter()
+        .find(|a| a.r#type == adj_list_type)
+        .ok_or_else(|| invalid(info.triple(), "the edge type has no such adjacency list"))?;
+    put_count(store, root, &paths::edge_vertex_count(info, adj), count).await
 }
 
 /// **Writes one adjacency list from a stream of batches**, clustered: the edges arrive in the
@@ -383,8 +414,13 @@ pub async fn write_edges(
 /// writer holds at most one chunk of edges and one offset per vertex of one vertex chunk.
 ///
 /// Which vertices an edge's end ranges over, what a batch holds, and what is written per part are
-/// as for [`write_edges`]. [`finish`](Self::finish) closes the last part, writes a count and an
-/// offset chunk for every part no edge reached, and the list's `vertex_count`.
+/// as for [`write_edges`]. [`finish`](Self::finish) closes the last part and writes a count and
+/// an offset chunk for every part of `vertices` no edge reached.
+///
+/// `vertices` are the aligned end's ids this writer covers: from the first vertex of a vertex
+/// chunk to the next chunk's first vertex or, for the list's last part, the type's vertex count,
+/// which is how long the last offset chunk is. Writers of disjoint ranges can run apart, and
+/// [`write_edge_vertex_count`] writes the list's `vertex_count` once they all have.
 ///
 /// This is the writer of a clustered input — Iceberg's `ClusteredWriter`, Spark GraphAr's
 /// `EdgeWriter` after its repartition by vertex chunk: how the edges came to be in order (an
@@ -397,6 +433,8 @@ pub struct EdgeWriter<'a> {
     adj_list_type: AdjListType,
     options: &'a Options,
     at: String,
+    /// The vertices covered: `first..vertex_count`.
+    first: u64,
     vertex_count: u64,
     vertex_chunk_size: u64,
     /// The part being filled, its edges so far, and its next chunk.
@@ -414,18 +452,19 @@ pub struct EdgeWriter<'a> {
 }
 
 impl<'a> EdgeWriter<'a> {
-    /// A writer for `info`'s list of type `adj_list_type` under `root`.
+    /// A writer for `info`'s list of type `adj_list_type` under `root`, over the parts of
+    /// `vertices`.
     ///
     /// # Errors
     ///
-    /// An invalid `info`, an adjacency list it does not have, or a file in a type other than
-    /// Parquet.
+    /// An invalid `info`, an adjacency list it does not have, a file in a type other than
+    /// Parquet, or `vertices` not starting a vertex chunk.
     pub fn new(
         store: &'a dyn ObjectStore,
         root: &Path,
         info: &'a EdgeInfo,
         adj_list_type: AdjListType,
-        vertex_count: u64,
+        vertices: Range<u64>,
         options: &'a Options,
     ) -> Result<Self, Error> {
         info.validate()?;
@@ -444,6 +483,12 @@ impl<'a> EdgeWriter<'a> {
         } else {
             info.dst_chunk_size
         };
+        if !vertices.start.is_multiple_of(vertex_chunk_size) || vertices.end < vertices.start {
+            return Err(invalid(
+                &at,
+                format!("the vertices {vertices:?} do not start a vertex chunk"),
+            ));
+        }
         let mut writer = Self {
             store,
             root: root.clone(),
@@ -452,13 +497,14 @@ impl<'a> EdgeWriter<'a> {
             adj_list_type,
             options,
             at,
-            vertex_count,
+            first: vertices.start,
+            vertex_count: vertices.end,
             vertex_chunk_size,
-            part: 0,
+            part: vertices.start / vertex_chunk_size,
             part_edges: 0,
             chunk: 0,
             degrees: Vec::new(),
-            last: 0,
+            last: vertices.start as i64,
             pending: Vec::new(),
             pending_rows: 0,
             edges: 0,
@@ -517,10 +563,19 @@ impl<'a> EdgeWriter<'a> {
             &dst
         };
         let vertex_count = self.vertex_count;
-        if let Some(&beyond) = key.values().iter().find(|&&id| id as u64 >= vertex_count) {
+        let first = self.first;
+        if let Some(&beyond) = key
+            .values()
+            .iter()
+            .find(|&&id| id as u64 >= vertex_count || (id as u64) < first)
+        {
             return Err(invalid(
                 &at,
-                format!("id {beyond} is not below the vertex count, {vertex_count}"),
+                if first == 0 {
+                    format!("id {beyond} is not below the vertex count, {vertex_count}")
+                } else {
+                    format!("id {beyond} is not one of the vertices {first}..{vertex_count}")
+                },
             ));
         }
         let mut columns: Vec<(Field, ArrayRef)> = vec![
@@ -669,8 +724,8 @@ impl<'a> EdgeWriter<'a> {
         Ok(())
     }
 
-    /// Closes the last part, writes a count and an offset chunk for every part no edge reached,
-    /// then the list's `vertex_count`, and returns the number of edges.
+    /// Closes the last part and writes a count and an offset chunk for every part no edge
+    /// reached, and returns the number of edges.
     ///
     /// # Errors
     ///
@@ -678,13 +733,6 @@ impl<'a> EdgeWriter<'a> {
     pub async fn finish(mut self) -> Result<u64, Error> {
         let parts = chunks(self.vertex_count, self.vertex_chunk_size);
         self.advance_to(parts).await?;
-        put_count(
-            self.store,
-            &self.root,
-            &paths::edge_vertex_count(self.info, self.adj),
-            self.vertex_count,
-        )
-        .await?;
         Ok(self.edges)
     }
 }

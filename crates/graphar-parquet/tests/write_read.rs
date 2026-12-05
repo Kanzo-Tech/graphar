@@ -12,7 +12,7 @@ use graphar_info::{AdjListType, DataType, FileType, GraphInfo};
 use graphar_parquet::{
     DST_INDEX_COL, EdgeWriter, Error, Options, SRC_INDEX_COL, VERTEX_INDEX_COL, VertexWriter,
     paths, read_adj_list_chunk, read_count, read_edge_property_chunk, read_offsets,
-    read_vertex_chunk, write_edges, write_vertices,
+    read_vertex_chunk, write_edge_vertex_count, write_edges, write_vertex_count, write_vertices,
 };
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path};
 
@@ -596,11 +596,14 @@ fn a_clustered_stream_writes_what_one_table_does() {
         let info = sample::knows();
         block_on(async {
             let mut writer =
-                EdgeWriter::new(&streamed, &root, &info, adj_list_type, 7, &options).unwrap();
+                EdgeWriter::new(&streamed, &root, &info, adj_list_type, 0..7, &options).unwrap();
             for r in order {
                 writer.write(&rows.slice(r, 1)).await.unwrap();
             }
             assert_eq!(writer.finish().await.unwrap(), 8);
+            write_edge_vertex_count(&streamed, &root, &info, adj_list_type, 7)
+                .await
+                .unwrap();
         });
         assert_eq!(
             files(&streamed, &root),
@@ -628,7 +631,7 @@ fn a_clustered_stream_out_of_order_is_refused() {
             &root,
             &info,
             AdjListType::OrderedBySource,
-            7,
+            0..7,
             &options,
         )
         .unwrap();
@@ -659,11 +662,76 @@ fn vertices_streamed_a_row_at_a_time_write_what_one_table_does() {
     let info = sample::person();
     let rows = sample::person_rows();
     block_on(async {
-        let mut writer = VertexWriter::new(&streamed, &root, &info, &options).unwrap();
+        let mut writer = VertexWriter::new(&streamed, &root, &info, 0, &options).unwrap();
         for r in 0..rows.num_rows() {
             writer.write(&rows.slice(r, 1)).await.unwrap();
         }
         assert_eq!(writer.finish().await.unwrap(), 7);
+        write_vertex_count(&streamed, &root, &info, 7)
+            .await
+            .unwrap();
     });
     assert_eq!(files(&streamed, &root), files(&whole, &root));
+}
+
+#[test]
+fn writers_of_disjoint_ranges_write_what_one_does() {
+    // Vertex chunks of 3 and person's 7 vertices: one writer for chunk 0, one for chunks 1 and 2.
+    let root = Path::from("g");
+    let options = Options::default();
+    let whole = InMemory::new();
+    block_on(write_vertices(
+        &whole,
+        &root,
+        &sample::person(),
+        &[sample::person_rows()],
+        &options,
+    ))
+    .unwrap();
+    block_on(write_edges(
+        &whole,
+        &root,
+        &sample::knows(),
+        AdjListType::OrderedBySource,
+        7,
+        &[sample::knows_rows()],
+        &options,
+    ))
+    .unwrap();
+    let split = InMemory::new();
+    let (vertex, edge) = (sample::person(), sample::knows());
+    let rows = sample::person_rows();
+    let edges = sample::knows_rows();
+    let src = ints(std::slice::from_ref(&edges), SRC_INDEX_COL);
+    block_on(async {
+        for (start_chunk, range) in [(0u64, 0..3u64), (1, 3..7)] {
+            let mut v = VertexWriter::new(&split, &root, &vertex, start_chunk, &options).unwrap();
+            v.write(&rows.slice(range.start as usize, (range.end - range.start) as usize))
+                .await
+                .unwrap();
+            v.finish().await.unwrap();
+            let mut order: Vec<usize> = (0..edges.num_rows())
+                .filter(|&r| range.contains(&(src[r] as u64)))
+                .collect();
+            order.sort_by_key(|&r| src[r]);
+            let mut e = EdgeWriter::new(
+                &split,
+                &root,
+                &edge,
+                AdjListType::OrderedBySource,
+                range.clone(),
+                &options,
+            )
+            .unwrap();
+            for r in order {
+                e.write(&edges.slice(r, 1)).await.unwrap();
+            }
+            e.finish().await.unwrap();
+        }
+        write_vertex_count(&split, &root, &vertex, 7).await.unwrap();
+        write_edge_vertex_count(&split, &root, &edge, AdjListType::OrderedBySource, 7)
+            .await
+            .unwrap();
+    });
+    assert_eq!(files(&split, &root), files(&whole, &root));
 }
