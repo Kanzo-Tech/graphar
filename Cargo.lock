@@ -2364,7 +2364,8 @@ dependencies = [
 [[package]]
 name = "rml-rs"
 version = "0.1.0"
-source = "git+https://github.com/Kanzo-Tech/rml?rev=aa45744f5464c616d1ee3fcccc6cb2330c8f0e13#aa45744f5464c616d1ee3fcccc6cb2330c8f0e13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9f2e2f254d70f915eae0fdd432ae155cf21615a5c5a2ff72e1ce057b508f7a"
 dependencies = [
  "getrandom 0.3.4",
  "oxrdf",
