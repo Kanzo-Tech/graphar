@@ -25,7 +25,7 @@ use parquet::schema::types::ColumnPath;
 
 use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_types};
 use crate::shapes::Shapes;
-use crate::term::{Value, parse};
+use crate::term::{Value, node, parse};
 use crate::{
     MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, R2RML_FILE, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY,
     SUBJECT, plan, r2rml, rml,
@@ -83,7 +83,7 @@ pub struct Subject {
 
 /// **`triples` grouped by subject**: each subject's triples together, the subjects in IRI order,
 /// and a triple given twice given once. The stream [`by_class()`] takes, from triples held in
-/// memory in any order (a parsed file, a test); a blank-node subject comes last, and it is refused.
+/// memory in any order (a parsed file, a test); the blank-node subjects come last.
 pub fn grouped(
     triples: impl IntoIterator<Item = Triple>,
 ) -> impl Stream<Item = Result<Triple, Error>> + Unpin {
@@ -179,10 +179,11 @@ pub fn by_class<'a>(
 /// through `mapping.r2rml.ttl`). Only a graph that conforms to the closed reading of the schema is
 /// written, and every triple of it has one place:
 ///
-/// - every subject is an IRI, of the vertex type its [`Subject`] names, and it is a row of that
-///   type;
+/// - every subject is an IRI or a blank node, of the vertex type its [`Subject`] names, and it is
+///   a row of that type, its `subject` the IRI or `_:label` (a blank node is stored as HDT stores
+///   one: as its label, beside the IRIs);
 /// - every triple of it is the `rdf:type` triple its type's shape fixes (stored nowhere: the
-///   mapping writes it), a value of a column of that type (an IRI, a tagged string, or a literal
+///   mapping writes it), a value of a column of that type (a node, a tagged string, or a literal
 ///   of the column's datatype that is a value the column holds), or an edge of an edge type from
 ///   it, whose object is a row of the destination;
 /// - a single-valued column has at most one value per subject.
@@ -200,9 +201,9 @@ pub fn by_class<'a>(
 ///
 /// # Errors
 /// [`Error::Ungrouped`] for a subject that comes twice; [`Error::Typing`] for a subject whose label
-/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, a
-/// blank-node subject, or a triple whose subject is not its [`Subject`]'s; what the schema's own
-/// check refuses; what the source, the store or the writers refuse.
+/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, or a
+/// triple whose subject is not its [`Subject`]'s; what the schema's own check
+/// refuses; what the source, the store or the writers refuse.
 pub async fn write(
     store: &dyn ObjectStore,
     root: &Path,
@@ -228,22 +229,16 @@ pub async fn write(
         let Some(first) = triples.first() else {
             continue;
         };
-        let subject = match &first.subject {
-            NamedOrBlankNode::NamedNode(s) => s.clone(),
-            NamedOrBlankNode::BlankNode(_) => {
-                return Err(unplaced(first, "its subject is a blank node"));
-            }
-        };
-        if let Some(t) = triples
-            .iter()
-            .find(|t| !matches!(&t.subject, NamedOrBlankNode::NamedNode(s) if *s == subject))
-        {
+        if let Some(t) = triples.iter().find(|t| t.subject != first.subject) {
             return Err(unplaced(
                 t,
-                &format!("its subject is not {subject}, the subject it came with"),
+                &format!(
+                    "its subject is not {}, the subject it came with",
+                    first.subject
+                ),
             ));
         }
-        let subject = subject.into_string();
+        let subject = node(&first.subject.clone().into()).expect("a subject is a node");
         if sink.places.contains_key(&subject) {
             return Err(Error::Ungrouped(subject));
         }
@@ -300,16 +295,11 @@ impl<S: Stream<Item = Result<Triple, Error>> + Unpin> Groups<S> {
                 None => return Ok(None),
             },
         };
-        let subject = match &first.subject {
-            NamedOrBlankNode::NamedNode(s) => s.as_str().to_owned(),
-            NamedOrBlankNode::BlankNode(_) => {
-                return Err(unplaced(&first, "its subject is a blank node"));
-            }
-        };
+        let subject = node(&first.subject.clone().into()).expect("a subject is a node");
         let mut run = vec![first];
         while let Some(t) = self.triples.next().await {
             let t = t?;
-            if matches!(&t.subject, NamedOrBlankNode::NamedNode(s) if s.as_str() == subject) {
+            if t.subject == run[0].subject {
                 run.push(t);
             } else {
                 self.next = Some(t);
@@ -491,28 +481,22 @@ impl<'a> Sink<'a> {
                     unplaced(t, &format!("{} has no column or edge of it", vertex.label))
                 })?;
             let destination = &schema.edges[edge].destination;
-            let target = match &t.object {
-                Term::NamedNode(o) => match self.places.get(o.as_str()) {
-                    Some(&(d, r)) if d == self.destination[edge] => Target::Row(r),
-                    Some(_) => return Err(not_a_row(t, destination)),
-                    None => Target::Ahead(t.clone()),
-                },
-                _ => return Err(not_a_row(t, destination)),
+            let Some(o) = node(&t.object) else {
+                return Err(not_a_row(t, destination));
+            };
+            let target = match self.places.get(&o) {
+                Some(&(d, r)) if d == self.destination[edge] => Target::Row(r),
+                Some(_) => return Err(not_a_row(t, destination)),
+                None => Target::Ahead(t.clone()),
             };
             let part = self.parts[edge].entry(chunk).or_default();
             if let Target::Ahead(_) = target {
-                let Term::NamedNode(o) = &t.object else {
-                    unreachable!("an IRI")
-                };
-                self.waiting
-                    .entry(o.as_str().to_owned())
-                    .or_default()
-                    .push(Waiting {
-                        arrival: self.arrivals,
-                        edge,
-                        part: chunk,
-                        slot: part.pairs.len(),
-                    });
+                self.waiting.entry(o).or_default().push(Waiting {
+                    arrival: self.arrivals,
+                    edge,
+                    part: chunk,
+                    slot: part.pairs.len(),
+                });
                 self.arrivals += 1;
                 part.ahead += 1;
             }
@@ -705,7 +689,7 @@ async fn put(
 /// The value an object is in `column`, if it is one the column holds and gives back.
 fn value(column: &Column, object: &Term) -> Option<Value> {
     match (&column.object, object) {
-        (Object::Iri, Term::NamedNode(n)) => Some(Value::Text(n.as_str().to_owned())),
+        (Object::Iri, n) => node(n).map(Value::Text),
         (Object::Literal(dt), Term::Literal(l))
             if l.language().is_none() && l.datatype().as_str() == dt =>
         {

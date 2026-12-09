@@ -26,9 +26,12 @@
 //!   the triples [`write()`] was given, up to the canonical lexical form of a literal
 //!   (**Statement R**). The same holds through a processor that runs either mapping on the tables;
 //!   `conformance/rml` runs Morph-KGC and RMLMapper on both, and checks that AlgeMapLoom translates
-//!   `mapping.ttl` into the same plan.
+//!   `mapping.ttl` into the same plan. A blank node is the exception: [`read()`] gives it back (up
+//!   to relabelling), but a term map's term type is fixed, so a processor reads its `_:label` as
+//!   an IRI (Morph-KGC 2.10 writes `<_:label>`).
 //!
-//! **Closed.** Only a conforming graph is written: every subject an IRI of exactly one type,
+//! **Closed.** Only a conforming graph is written: every subject an IRI or a blank node of exactly
+//! one type, stored as the IRI or as `_:label` (HDT's dictionary, Fernández et al. 2013),
 //! every triple a value of one of its type's columns, the class its shape fixes, or an edge to a row of
 //! the destination type, and no single-valued column with two values. Anything else is refused
 //! with the triple and the reason ([`Error::Unplaced`]), or the subject and the types it was given

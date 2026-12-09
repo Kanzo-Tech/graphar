@@ -215,6 +215,63 @@ fn every_triple_comes_back_at_every_chunk_size_by_class_or_by_node() {
     }
 }
 
+/// A graph up to blank-node relabelling: its triples once its blank nodes are canonically labelled.
+fn isomorphic(triples: impl IntoIterator<Item = Triple>) -> BTreeSet<String> {
+    let mut graph: oxrdf::Graph = triples.into_iter().collect();
+    graph.canonicalize(oxrdf::graph::CanonicalizationAlgorithm::Unstable);
+    graph.iter().map(|t| t.to_string()).collect()
+}
+
+/// **A blank node is a node like an IRI** (HDT's dictionary): a subject of every type, the value
+/// of an IRI column and the end of an edge, among IRIs, and it reads back as a blank node. The
+/// round trip holds up to isomorphism; the labels are kept, so here it holds as equality too.
+#[test]
+fn blank_nodes_come_back_as_blank_nodes_among_iris() {
+    let shapes = shapes::shacl::from_turtle(&data("people.shacl.ttl")).expect("SHACL");
+    let given: Vec<Triple> = TurtleParser::new()
+        .for_slice(
+            br#"@prefix ex: <https://example.org/> .
+                @prefix foaf: <http://xmlns.com/foaf/0.1/> .
+                @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+                _:anon a ex:Person ; foaf:name "Anon" ; ex:homepage _:page ;
+                  ex:knows ex:alice, _:other ; ex:worksFor _:org .
+                _:other a ex:Person ; ex:age 7 ; ex:knows _:anon .
+                _:org a ex:Organization ; ex:founded "2001"^^xsd:int .
+                ex:alice a ex:Person ; ex:homepage <https://alice.example> ;
+                  ex:knows _:other ; ex:worksFor ex:acme .
+                ex:acme a ex:Organization ."#,
+        )
+        .collect::<Result<_, _>>()
+        .expect("Turtle");
+    for chunk_size in [1, 2, 1 << 20] {
+        let store = InMemory::new();
+        let root = Path::from("g");
+        let options = Options {
+            chunk_size,
+            ..Options::default()
+        };
+        let written = block_on(write(
+            &store,
+            &root,
+            &shapes,
+            by_class(shapes.schema(), grouped(given.clone())),
+            &options,
+        ))
+        .unwrap_or_else(|e| panic!("written: {e}"));
+        assert_eq!(
+            written.vertices,
+            [("Organization".to_owned(), 2), ("Person".to_owned(), 3)]
+        );
+        let back = block_on(read(&store, &root, &written.info, shapes.schema())).expect("read");
+        assert!(back.iter().any(|t| t.subject.is_blank_node()));
+        assert_eq!(
+            isomorphic(back),
+            isomorphic(given.clone()),
+            "chunk {chunk_size}"
+        );
+    }
+}
+
 #[test]
 fn rdf_type_is_a_predicate_like_any_other() {
     // No shape fixes the class: `rdf:type` is a set of IRIs, stored and read back.
@@ -288,10 +345,7 @@ fn a_graph_that_does_not_conform_is_refused_and_nothing_written() {
             format!("<{ex}notyped> <{foaf}> \"Nobody\""),
             T("https://example.org/notyped"),
         ),
-        (
-            format!("_:x <{foaf}> \"Anonymous\""),
-            U("its subject is a blank node"),
-        ),
+        (format!("_:x <{foaf}> \"Anonymous\""), T("_:x")),
         (
             format!("<{ex}carol> <{foaf}> \"Caroline\""),
             U("Person.name has at most one value"),
