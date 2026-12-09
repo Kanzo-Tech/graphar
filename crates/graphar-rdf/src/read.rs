@@ -11,11 +11,11 @@ use graphar_parquet::{
     DST_INDEX_COL, SRC_INDEX_COL, paths, read_adj_list_chunk, read_count, read_vertex_chunk,
 };
 use object_store::{ObjectStore, path::Path};
-use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
+use oxrdf::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 
 use crate::plan::{Expr, Source, plan};
 use crate::schema::{Error, Schema};
-use crate::term::{civil, stored};
+use crate::term::civil;
 use crate::{RDF_TYPE, SUBJECT};
 
 /// **The triples of the graph under `root`**: its [`plan`] evaluated over the tables — for each
@@ -85,7 +85,13 @@ impl Rows {
     fn term(&self, e: &Expr, row: usize) -> Result<Option<Term>, Error> {
         Ok(match e {
             Expr::Iri(a) => match self.get(a, row)? {
-                Some(t) => Some(stored(t)?),
+                Some(t) => Some(Term::from(iri(t)?)),
+                None => None,
+            },
+            Expr::BlankNode(a) => match self.get(a, row)? {
+                Some(t) => Some(Term::from(BlankNode::new(t).map_err(|_| {
+                    Error::Invalid(format!("`{t}` is not a blank node label"))
+                })?)),
                 None => None,
             },
             Expr::Literal {

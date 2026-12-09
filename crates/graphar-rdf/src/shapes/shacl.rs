@@ -34,6 +34,11 @@ fn shapes(schema: &ASTSchema) -> Result<Vec<Shape>, Error> {
             ASTShape::PropertyShape(_) => None,
         })
         .map(|(id, node)| {
+            let kind = |k: NodeKind| node.components().contains(&ASTComponent::NodeKind(k));
+            if kind(NodeKind::BNodeOrIri) {
+                return Err(super::both(&label(id), None));
+            }
+            let blank = kind(NodeKind::BNode);
             let mut class = None;
             let mut properties = Vec::new();
             for p in node
@@ -55,6 +60,9 @@ fn shapes(schema: &ASTSchema) -> Result<Vec<Shape>, Error> {
                 if max == Some(0) {
                     return Err(super::forbidden(&label(id), pred.as_str()));
                 }
+                if components.contains(&ASTComponent::NodeKind(NodeKind::BNodeOrIri)) {
+                    return Err(super::both(&label(id), Some(pred.as_str())));
+                }
                 if pred.as_str() == RDF_TYPE
                     && let Some(c) = fixed(components)
                 {
@@ -74,6 +82,7 @@ fn shapes(schema: &ASTSchema) -> Result<Vec<Shape>, Error> {
             Ok(Shape {
                 id: label(id),
                 class,
+                blank,
                 properties,
             })
         })
@@ -101,8 +110,9 @@ fn fixed(components: &[ASTComponent]) -> Option<String> {
 }
 
 /// What a property shape's values are, by the first of `sh:datatype`, `sh:languageIn`,
-/// `sh:node`, and an IRI by `sh:class`, `sh:nodeKind sh:IRI`, `sh:hasValue` or `sh:in` of IRIs it
-/// has. `sh:class` is not a reference: it asks for a class triple, not a shape.
+/// `sh:node`, a blank node by `sh:nodeKind sh:BlankNode`, and an IRI by `sh:class`,
+/// `sh:nodeKind sh:IRI`, `sh:hasValue` or `sh:in` of IRIs it has. `sh:class` is not a reference:
+/// it asks for a class triple, not a shape.
 fn target(components: &[ASTComponent]) -> Option<Target> {
     let find = |f: fn(&ASTComponent) -> Option<Target>| components.iter().find_map(f);
     find(|c| match c {
@@ -125,6 +135,12 @@ fn target(components: &[ASTComponent]) -> Option<Target> {
     .or_else(|| {
         find(|c| match c {
             ASTComponent::Node(shape) => Some(Target::Shape(label(shape))),
+            _ => None,
+        })
+    })
+    .or_else(|| {
+        find(|c| match c {
+            ASTComponent::NodeKind(NodeKind::BNode) => Some(Target::Column(Object::BlankNode)),
             _ => None,
         })
     })

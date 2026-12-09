@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use futures::{StreamExt, stream::LocalBoxStream};
 use graphar_rdf::shapes::Shapes;
 use graphar_rdf::{
-    Cardinality, Error, Object, Options, Subject, by_class, grouped, read, shapes, write,
+    Cardinality, Error, MAPPING_FILE, Object, Options, Subject, by_class, grouped, read, shapes,
+    write,
 };
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
@@ -222,53 +223,134 @@ fn isomorphic(triples: impl IntoIterator<Item = Triple>) -> BTreeSet<String> {
     graph.iter().map(|t| t.to_string()).collect()
 }
 
-/// **A blank node is a node like an IRI** (HDT's dictionary): a subject of every type, the value
-/// of an IRI column and the end of an edge, among IRIs, and it reads back as a blank node. The
-/// round trip holds up to isomorphism; the labels are kept, so here it holds as equality too.
-#[test]
-fn blank_nodes_come_back_as_blank_nodes_among_iris() {
-    let shapes = shapes::shacl::from_turtle(&data("people.shacl.ttl")).expect("SHACL");
-    let given: Vec<Triple> = TurtleParser::new()
-        .for_slice(
-            br#"@prefix ex: <https://example.org/> .
-                @prefix foaf: <http://xmlns.com/foaf/0.1/> .
-                @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-                _:anon a ex:Person ; foaf:name "Anon" ; ex:homepage _:page ;
-                  ex:knows ex:alice, _:other ; ex:worksFor _:org .
-                _:other a ex:Person ; ex:age 7 ; ex:knows _:anon .
-                _:org a ex:Organization ; ex:founded "2001"^^xsd:int .
-                ex:alice a ex:Person ; ex:homepage <https://alice.example> ;
-                  ex:knows _:other ; ex:worksFor ex:acme .
-                ex:acme a ex:Organization ."#,
-        )
+const BLANK_SHACL: &str = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <https://example.org/> .
+@prefix shape: <https://example.org/shapes/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+shape:Person a sh:NodeShape ;
+  sh:property [ sh:path rdf:type ; sh:hasValue ex:Person ; sh:maxCount 1 ] ;
+  sh:property [ sh:path foaf:name ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:homepage ; sh:nodeKind sh:IRI ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:note ; sh:nodeKind sh:BlankNode ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:address ; sh:node shape:Address ; sh:maxCount 1 ] .
+shape:Address a sh:NodeShape ; sh:nodeKind sh:BlankNode ;
+  sh:property [ sh:path rdf:type ; sh:hasValue ex:Address ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:city ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:resident ; sh:node shape:Person ] .
+"#;
+
+const BLANK_SHEX: &str = r#"
+PREFIX ex: <https://example.org/>
+PREFIX shape: <https://example.org/shapes/>
+PREFIX foaf: <http://xmlns.com/foaf/0.1/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+shape:Person { rdf:type [ex:Person] ; foaf:name xsd:string ? ; ex:homepage IRI ? ;
+  ex:note BNODE ? ; ex:address @shape:Address ? }
+shape:Address BNODE { rdf:type [ex:Address] ; ex:city xsd:string ? ; ex:resident @shape:Person * }
+"#;
+
+const BLANK_DATA: &str = r#"
+@prefix ex: <https://example.org/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+ex:alice a ex:Person ; foaf:name "Alice" ; ex:homepage <https://alice.example> ;
+  ex:note _:n ; ex:address _:a1 .
+ex:bob a ex:Person ; ex:address _:a2 .
+_:a1 a ex:Address ; ex:city "Oxford" ; ex:resident ex:alice, ex:bob .
+_:a2 a ex:Address ; ex:resident ex:bob .
+"#;
+
+fn turtle(text: &str) -> Vec<Triple> {
+    TurtleParser::new()
+        .for_slice(text.as_bytes())
         .collect::<Result<_, _>>()
-        .expect("Turtle");
-    for chunk_size in [1, 2, 1 << 20] {
-        let store = InMemory::new();
-        let root = Path::from("g");
-        let options = Options {
-            chunk_size,
-            ..Options::default()
-        };
-        let written = block_on(write(
-            &store,
-            &root,
+        .expect("Turtle")
+}
+
+/// **A shape of node kind blank node is a table of blank nodes**: its subjects, the edges to and
+/// from it and a column of node kind blank node come back as blank nodes, beside IRIs, up to
+/// isomorphism, and the mapping reads them as blank nodes.
+#[test]
+fn a_blank_node_shape_is_a_table_of_blank_nodes() {
+    let given = turtle(BLANK_DATA);
+    for shapes in [
+        shapes::shacl::from_turtle(BLANK_SHACL).expect("SHACL"),
+        shapes::shex::from_compact(BLANK_SHEX).expect("ShExC"),
+    ] {
+        let blank: Vec<_> = shapes.schema().vertices.iter().map(|v| v.blank).collect();
+        assert_eq!(blank, [true, false], "Address, Person");
+        for chunk_size in [1, 2, 1 << 20] {
+            let store = InMemory::new();
+            let root = Path::from("g");
+            let options = Options {
+                chunk_size,
+                ..Options::default()
+            };
+            let written = block_on(write(
+                &store,
+                &root,
+                &shapes,
+                by_class(shapes.schema(), grouped(given.clone())),
+                &options,
+            ))
+            .unwrap_or_else(|e| panic!("written: {e}"));
+            let back = block_on(read(&store, &root, &written.info, shapes.schema())).expect("read");
+            assert_eq!(
+                isomorphic(back),
+                isomorphic(given.clone()),
+                "chunk {chunk_size}"
+            );
+            let mapping =
+                String::from_utf8(files(&store, "g").remove(MAPPING_FILE).expect("mapping"))
+                    .expect("UTF-8");
+            assert!(mapping.contains("BlankNode"), "{mapping}");
+        }
+    }
+}
+
+/// A subject or a value of the other node kind is refused, and so is a node kind that admits both.
+#[test]
+fn a_node_of_the_other_kind_is_refused() {
+    let shapes = shapes::shacl::from_turtle(BLANK_SHACL).expect("SHACL");
+    for (extra, expected) in [
+        (
+            "_:p a ex:Person .",
+            "_:p is not a subject of Person, whose subjects are IRIs",
+        ),
+        (
+            "ex:addr a ex:Address .",
+            "<https://example.org/addr> is not a subject of Address, whose subjects are blank nodes",
+        ),
+        ("ex:bob ex:note ex:alice .", "not a value of Person.note"),
+        ("ex:bob ex:homepage _:h .", "not a value of Person.homepage"),
+    ] {
+        let triples = turtle(&format!("{BLANK_DATA}\n{extra}"));
+        let err = block_on(write(
+            &InMemory::new(),
+            &Path::from("g"),
             &shapes,
-            by_class(shapes.schema(), grouped(given.clone())),
-            &options,
+            by_class(shapes.schema(), grouped(triples)),
+            &Options::default(),
         ))
-        .unwrap_or_else(|e| panic!("written: {e}"));
-        assert_eq!(
-            written.vertices,
-            [("Organization".to_owned(), 2), ("Person".to_owned(), 3)]
+        .expect_err(extra);
+        assert!(
+            matches!(&err, Error::Unplaced { reason, .. } if reason == expected),
+            "{extra}: {err}"
         );
-        let back = block_on(read(&store, &root, &written.info, shapes.schema())).expect("read");
-        assert!(back.iter().any(|t| t.subject.is_blank_node()));
-        assert_eq!(
-            isomorphic(back),
-            isomorphic(given.clone()),
-            "chunk {chunk_size}"
-        );
+    }
+    let both = BLANK_SHACL.replace(
+        "sh:nodeKind sh:BlankNode ;",
+        "sh:nodeKind sh:BlankNodeOrIRI ;",
+    );
+    let nonliteral = BLANK_SHEX.replace("ex:note BNODE", "ex:note NONLITERAL");
+    for err in [
+        shapes::shacl::from_turtle(&both).expect_err("a shape of both kinds"),
+        shapes::shex::from_compact(&nonliteral).expect_err("a column of both kinds"),
+    ] {
+        assert!(err.to_string().contains("admits both"), "{err}");
     }
 }
 

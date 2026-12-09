@@ -184,6 +184,10 @@ fn term_map(e: &Expr, lang: Option<&str>) -> Result<TermMap, Error> {
             term_type: Some(TermType::Iri),
             ..reading(a)
         },
+        Expr::BlankNode(a) => TermMap {
+            term_type: Some(TermType::BlankNode),
+            ..reading(a)
+        },
         Expr::Literal {
             attribute,
             datatype,

@@ -179,13 +179,12 @@ pub fn by_class<'a>(
 /// through `mapping.r2rml.ttl`). Only a graph that conforms to the closed reading of the schema is
 /// written, and every triple of it has one place:
 ///
-/// - every subject is an IRI or a blank node, of the vertex type its [`Subject`] names, and it is
-///   a row of that type, its `subject` the IRI or `_:label` (a blank node is stored as HDT stores
-///   one: as its label, beside the IRIs);
+/// - every subject is of the vertex type its [`Subject`] names, an IRI or, when the type's shape
+///   has the node kind blank node, a blank node, and it is a row of that type;
 /// - every triple of it is the `rdf:type` triple its type's shape fixes (stored nowhere: the
-///   mapping writes it), a value of a column of that type (a node, a tagged string, or a literal
-///   of the column's datatype that is a value the column holds), or an edge of an edge type from
-///   it, whose object is a row of the destination;
+///   mapping writes it), a value of a column of that type (an IRI, a blank node, a tagged string,
+///   or a literal of the column's datatype that is a value the column holds), or an edge of an
+///   edge type from it, whose object is a row of the destination;
 /// - a single-valued column has at most one value per subject.
 ///
 /// A literal is stored as its value, and reads back in its canonical lexical form. A [`Subject`]
@@ -201,9 +200,9 @@ pub fn by_class<'a>(
 ///
 /// # Errors
 /// [`Error::Ungrouped`] for a subject that comes twice; [`Error::Typing`] for a subject whose label
-/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, or a
-/// triple whose subject is not its [`Subject`]'s; what the schema's own check
-/// refuses; what the source, the store or the writers refuse.
+/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, a
+/// subject of the other node kind, or a triple whose subject is not its [`Subject`]'s; what the
+/// schema's own check refuses; what the source, the store or the writers refuse.
 pub async fn write(
     store: &dyn ObjectStore,
     root: &Path,
@@ -240,14 +239,29 @@ pub async fn write(
         }
         let subject = node(&first.subject.clone().into()).expect("a subject is a node");
         if sink.places.contains_key(&subject) {
-            return Err(Error::Ungrouped(subject));
+            return Err(Error::Ungrouped(named(&first.subject)));
         }
         let Some(v) = schema.vertices.iter().position(|v| v.label == label) else {
             return Err(Error::Typing {
-                subject,
+                subject: named(&first.subject),
                 types: vec![label],
             });
         };
+        // The shape's node kind: a table holds IRIs or blank nodes, never both.
+        if first.subject.is_blank_node() != schema.vertices[v].blank {
+            let kind = if schema.vertices[v].blank {
+                "blank nodes"
+            } else {
+                "IRIs"
+            };
+            return Err(unplaced(
+                first,
+                &format!(
+                    "{} is not a subject of {label}, whose subjects are {kind}",
+                    first.subject
+                ),
+            ));
+        }
         sink.subject(subject, v, distinct(triples)).await?;
     }
     let (vertices, edges, count, languages) = sink.finish().await?;
@@ -295,7 +309,7 @@ impl<S: Stream<Item = Result<Triple, Error>> + Unpin> Groups<S> {
                 None => return Ok(None),
             },
         };
-        let subject = node(&first.subject.clone().into()).expect("a subject is a node");
+        let subject = named(&first.subject);
         let mut run = vec![first];
         while let Some(t) = self.triples.next().await {
             let t = t?;
@@ -689,7 +703,8 @@ async fn put(
 /// The value an object is in `column`, if it is one the column holds and gives back.
 fn value(column: &Column, object: &Term) -> Option<Value> {
     match (&column.object, object) {
-        (Object::Iri, n) => node(n).map(Value::Text),
+        (Object::Iri, Term::NamedNode(n)) => Some(Value::Text(n.as_str().to_owned())),
+        (Object::BlankNode, Term::BlankNode(b)) => Some(Value::Text(b.as_str().to_owned())),
         (Object::Literal(dt), Term::Literal(l))
             if l.language().is_none() && l.datatype().as_str() == dt =>
         {
@@ -702,6 +717,14 @@ fn value(column: &Column, object: &Term) -> Option<Value> {
             .language()
             .map(|tag| Value::Text(format!("{tag}@{}", l.value()))),
         _ => None,
+    }
+}
+
+/// A subject as an error names it: its IRI, or `_:label`.
+fn named(subject: &NamedOrBlankNode) -> String {
+    match subject {
+        NamedOrBlankNode::NamedNode(n) => n.as_str().to_owned(),
+        NamedOrBlankNode::BlankNode(b) => b.to_string(),
     }
 }
 

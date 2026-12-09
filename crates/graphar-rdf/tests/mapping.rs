@@ -24,6 +24,7 @@ fn schema() -> Schema {
                 label: "Order".to_owned(),
                 class: Some("https://example.org/Order".to_owned()),
                 shape: None,
+                blank: false,
                 columns: vec![
                     column(
                         "placedOn",
@@ -43,6 +44,7 @@ fn schema() -> Schema {
                 label: "Customer".to_owned(),
                 class: Some("https://example.org/Customer".to_owned()),
                 shape: None,
+                blank: false,
                 columns: vec![],
             },
         ],
