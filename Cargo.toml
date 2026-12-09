@@ -9,9 +9,9 @@ license = "Apache-2.0"
 repository = "https://github.com/Kanzo-Tech/graphar"
 
 [workspace.dependencies]
-graphar-info = { path = "crates/graphar-info", version = "0.1.0-alpha.1" }
-graphar-parquet = { path = "crates/graphar-parquet", version = "0.1.0-alpha.1" }
-graphar-rdf = { path = "crates/graphar-rdf", version = "0.1.0-alpha.1" }
+graphar-info = { path = "crates/graphar-info", version = "0.1.0-alpha.2" }
+graphar-parquet = { path = "crates/graphar-parquet", version = "0.1.0-alpha.2" }
+graphar-rdf = { path = "crates/graphar-rdf", version = "0.1.0-alpha.2" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 thiserror = "2"
