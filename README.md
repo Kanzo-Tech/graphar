@@ -146,9 +146,19 @@ decides the version and every artifact shares it (`graphar-info`, `graphar-parqu
 2. Publish a GitHub Release tagged `v<version>` on that commit (`v0.1.0-alpha.0`; a prerelease tag
    publishes to npm under its identifier as the dist-tag).
 3. `.github/workflows/release.yml` checks the tag against every manifest, runs the whole CI chain on
-   the commit, then publishes `graphar-info`, `graphar-parquet` and the npm package.
+   the commit, then publishes `graphar-info`, `graphar-parquet`, `graphar-rdf` and the npm package.
+4. Zenodo archives the release by itself and gives it a DOI (see *Citing*).
 
 The repository needs two secrets, `CRATES_IO_TOKEN` (crates.io, publish scopes) and `NPM_TOKEN` (an
 npm automation token for `@kanzo-tech`). npm packages are published with provenance.
+
+## Citing
+
+[`CITATION.cff`](CITATION.cff) says how to cite these crates and the package, and GitHub shows it as *Cite this
+repository*. Every GitHub Release is archived on [Zenodo](https://zenodo.org), which reads its
+metadata from [`.zenodo.json`](.zenodo.json) and gives the release a DOI; one concept DOI names
+every version, and it is written into both files once the first release is archived.
+
+## License
 
 Licensed under the [Apache License 2.0](LICENSE).
