@@ -9,9 +9,9 @@ license = "Apache-2.0"
 repository = "https://github.com/Kanzo-Tech/graphar"
 
 [workspace.dependencies]
-graphar-info = { path = "crates/graphar-info", version = "0.1.0-alpha.1" }
-graphar-parquet = { path = "crates/graphar-parquet", version = "0.1.0-alpha.1" }
-graphar-rdf = { path = "crates/graphar-rdf", version = "0.1.0-alpha.1" }
+graphar-info = { path = "crates/graphar-info", version = "0.1.0-alpha.2" }
+graphar-parquet = { path = "crates/graphar-parquet", version = "0.1.0-alpha.2" }
+graphar-rdf = { path = "crates/graphar-rdf", version = "0.1.0-alpha.2" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 thiserror = "2"
@@ -26,6 +26,9 @@ serde_json = "1"
 # RDF terms and Turtle/N-Triples, from Oxigraph: published, no runtime, and they build for wasm32.
 oxrdf = "0.3"
 oxttl = "0.2"
+# The mapping's AST and its RML-Core and R2RML writers: graphar-rdf says what the tables mean, and
+# how a mapping is written is `rml`'s.
+rml = { package = "rml-rs", version = "0.1.0" }
 # Shape documents, read by rudof as published: `shacl` and `rudof_rdf` without `sparql`, whose
 # `reqwest` and `tokio` do not build for wasm32. Natively `rudof_rdf` still links Oxigraph and
 # `tokio`; neither reaches the wasm32 build.

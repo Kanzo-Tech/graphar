@@ -121,9 +121,60 @@ def user_defined(root):
         refused(os.path.join(copy, "user_defined.graph.yml"), "C++ on time", "Unsupported data type time")
 
 
+def full_part():
+    """A part of an adjacency list holding exactly `chunk_size` edges, written by C++ and read by C++.
+
+    The specification bounds a chunk at `chunk_size` edges and says nothing of a part whose last
+    chunk is full ("Edge Chunks", format.md), so such a part is one chunk and no other. C++ v0.13.0
+    writes it so (`EdgesBuilder`: `part0/chunk0`, `edge_count0` = 2), and its own iteration then
+    reads past it: `EdgeIter`, on leaving a full chunk, opens the part's next chunk, which does not
+    exist, instead of the next part. `size()` and the offsets are right; only the walk fails. The
+    graph is C++'s own, so the defect is the reader's and not a writer's: graphar-parquet writes the
+    same files (E17, `rdf-bench/partitioned`). The check expects the failure, so the day C++ walks
+    the whole graph this fails and says so.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        open(f"{d}/g.graph.yml", "w").write(
+            "name: g\nvertices:\n  - person.vertex.yml\nedges:\n  - person_knows_person.edge.yml\nversion: gar/v1\n")
+        open(f"{d}/person.vertex.yml", "w").write(
+            "type: person\nchunk_size: 4\nprefix: vertex/person/\nproperty_groups:\n  - properties:\n"
+            "      - name: id\n        data_type: int64\n        is_primary: true\n    file_type: parquet\n"
+            "    prefix: id/\nversion: gar/v1\n")
+        open(f"{d}/person_knows_person.edge.yml", "w").write(
+            "src_type: person\nedge_type: knows\ndst_type: person\nchunk_size: 2\nsrc_chunk_size: 4\n"
+            "dst_chunk_size: 4\ndirected: true\nprefix: edge/person_knows_person/\nadj_lists:\n"
+            "  - ordered: true\n    aligned_by: src\n    file_type: parquet\nversion: gar/v1\n")
+        g = graphar.GraphInfo.load(f"{d}/g.graph.yml")
+        vertices = graphar.VerticesBuilder.Make(g, "person")
+        for i in range(8):
+            v = graphar.BuilderVertex()
+            v.AddProperty("id", i)
+            vertices.AddVertex(v)
+        vertices.Dump()
+        edges = [(0, 1), (0, 2), (4, 5)]  # part 0 exactly one full chunk, part 1 one edge
+        builder = graphar.EdgesBuilder.Make(g, "person", "knows", "person", AdjListType.ordered_by_source, 8)
+        for s, t in edges:
+            builder.AddEdge(graphar.BuilderEdge(s, t))
+        builder.Dump()
+        part0 = f"{d}/edge/person_knows_person/ordered_by_source/adj_list/part0"
+        check("C++ writes a full part as one chunk", sorted(os.listdir(part0)), ["chunk0"])
+        collection = graphar.EdgesCollection.Make(g, "person", "knows", "person", AdjListType.ordered_by_source)
+        check("C++ counts the edges of a full part", collection.size(), 3)
+        walked = []
+        try:
+            for e in collection:
+                walked.append((e.source(), e.destination()))
+        except Exception as e:
+            check("C++ walks a full part, then reads past it", (walked, "Could not read schema" in str(e)),
+                  (edges[:2], True))
+            return
+        sys.exit(f"C++ walked {walked!r} past a full part; its EdgeIter is fixed, update the conformance case")
+
+
 def main(root):
     sample(os.path.join(root, "sample", "sample.graph.yml"))
     user_defined(root)
+    full_part()
 
 
 if __name__ == "__main__":

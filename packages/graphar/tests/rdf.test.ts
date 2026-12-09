@@ -180,13 +180,18 @@ describe('attach and the mapping', async () => {
   });
 
   it.each([
-    ['a graph map', (t: string) => t.replace('rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ;', 'rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ; rml:graphMap [ rml:constant <urn:g> ] ;'), 'unsupported'],
+    ['a graph map', (t: string) => t.replace('_:b2 rml:reference "subject" ;', '_:b2 rml:reference "subject" ; rml:graphMap [ rml:constant <urn:g> ] ;'), 'unsupported'],
     ['a template', (t: string) => t.replace('rml:reference "founded"', 'rml:template "{founded}"'), 'unsupported'],
     ['a triple outside the maps', (t: string) => `${t}\n<urn:a> <urn:b> <urn:c> .\n`, 'unsupported'],
     ['a map of no type', (t: string) => t.replace('<#Organization/name>', '<#Nothing/name>'), 'invalid'],
     ['Turtle that is not', (t: string) => `${t} <`, 'unparseable'],
   ])('a mapping with %s', async (_, edit, code) => {
-    const dir = await copy(join(RDF, 'shacl'), 'mapping.ttl', edit);
+    // Each edit changes the mapping: one that matched nothing would test the mapping as written.
+    const dir = await copy(join(RDF, 'shacl'), 'mapping.ttl', (t) => {
+      const edited = edit(t);
+      expect(edited).not.toBe(t);
+      return edited;
+    });
     const err = await attach(e, 'refused', under(dir), { entry }).catch((x: unknown) => x);
     expect(err).toBeInstanceOf(GraphArError);
     expect((err as GraphArError).code).toBe(code);

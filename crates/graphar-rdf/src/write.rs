@@ -27,8 +27,8 @@ use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_ty
 use crate::shapes::Shapes;
 use crate::term::{Value, parse};
 use crate::{
-    MAPPING_FILE, MAPPING_KEY, R2RML_FILE, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY, SUBJECT, plan,
-    r2rml, rml,
+    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, R2RML_FILE, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY,
+    SUBJECT, plan, r2rml, rml,
 };
 
 /// How [`write()`] writes.
@@ -212,7 +212,7 @@ pub async fn write(
 ) -> Result<Written, Error> {
     let schema = shapes.schema();
     let plan = plan(schema)?;
-    let text = rml(&plan);
+    let text = ::rml::rdf::write_turtle(&rml(&plan)?, Some(MAPPING_BASE))?;
     let mut info = schema.graph_info(&options.name, options.chunk_size);
     // The mapping and the shape document, named in the graph document: GraphAr's own extension
     // point, so a reader finds them without guessing at file names.
@@ -262,7 +262,7 @@ pub async fn write(
         store,
         root,
         R2RML_FILE,
-        r2rml(&plan, &languages).into_bytes(),
+        ::rml::rdf::write_r2rml(&r2rml(&plan, &languages)?, Some(MAPPING_BASE))?.into_bytes(),
     )
     .await?;
     put(store, root, file, shapes.text().as_bytes().to_vec()).await?;

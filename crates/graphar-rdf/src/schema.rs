@@ -160,6 +160,9 @@ pub enum Error {
     /// Writing or reading the GraphAr files.
     #[error(transparent)]
     Parquet(#[from] graphar_parquet::Error),
+    /// The mapping, refused by `rml`'s writer.
+    #[error("the mapping: {0}")]
+    Mapping(#[from] rml::Error),
     /// The information files.
     #[error(transparent)]
     Info(#[from] graphar_info::Error),

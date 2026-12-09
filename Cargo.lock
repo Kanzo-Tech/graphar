@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-info"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-parquet"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-rdf"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -864,6 +864,7 @@ dependencies = [
  "oxttl",
  "parquet",
  "prefixmap",
+ "rml-rs",
  "rudof_iri",
  "rudof_rdf",
  "shacl",
@@ -873,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-rdf-wasm"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -2358,6 +2359,18 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rml-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9f2e2f254d70f915eae0fdd432ae155cf21615a5c5a2ff72e1ce057b508f7a"
+dependencies = [
+ "getrandom 0.3.4",
+ "oxrdf",
+ "oxttl",
+ "thiserror",
 ]
 
 [[package]]
