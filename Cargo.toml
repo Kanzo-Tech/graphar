@@ -28,7 +28,7 @@ oxrdf = "0.3"
 oxttl = "0.2"
 # The mapping's AST and its RML-Core and R2RML writers: graphar-rdf says what the tables mean, and
 # how a mapping is written is `rml`'s. By git while `rml-rs` is unreleased.
-rml = { package = "rml-rs", git = "https://github.com/Kanzo-Tech/rml", rev = "2a4b310087c2e0747e1030ed0e466c91c188e5db" }
+rml = { package = "rml-rs", git = "https://github.com/Kanzo-Tech/rml", rev = "aa45744f5464c616d1ee3fcccc6cb2330c8f0e13" }
 # Shape documents, read by rudof as published: `shacl` and `rudof_rdf` without `sparql`, whose
 # `reqwest` and `tokio` do not build for wasm32. Natively `rudof_rdf` still links Oxigraph and
 # `tokio`; neither reaches the wasm32 build.
