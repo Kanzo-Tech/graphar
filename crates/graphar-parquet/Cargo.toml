@@ -1,6 +1,6 @@
 [package]
 name = "graphar-parquet"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Apache GraphAr's data files in Parquet: vertex and edge chunks, offsets and counts, written and read through any object_store. Builds for wasm32."
 keywords = ["graphar", "graph", "property-graph", "parquet"]
 categories = ["data-structures", "encoding", "wasm"]
@@ -21,7 +21,7 @@ bytes.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-arrow-buffer = "58"
+arrow-buffer = "60"
 # The tests drive the async API with a plain executor: the crate itself needs no runtime.
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 # `snap` reads GraphAr's own test data, and `zstd` is what fossil writes with.
