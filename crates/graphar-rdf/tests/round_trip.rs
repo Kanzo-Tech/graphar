@@ -1,6 +1,6 @@
 //! Statement R: the triples [`graphar_rdf::read`] reads from a written graph are the triples
-//! [`graphar_rdf::write`] was given, up to canonical lexical form, whether the subjects are typed
-//! by class or by a map of each subject's type, in any order of subjects; and a graph that does not
+//! [`graphar_rdf::write`] was given, up to canonical lexical form, each subject typed as its producer
+//! says (a map of each subject's type), in any order of subjects; and a graph that does not
 //! conform, or a subject that comes twice, is refused, and no graph committed.
 
 use std::collections::BTreeSet;
@@ -8,11 +8,9 @@ use std::collections::BTreeSet;
 use futures::executor::block_on;
 use std::collections::HashMap;
 
-use futures::{StreamExt, stream::LocalBoxStream};
 use graphar_rdf::shapes::Shapes;
 use graphar_rdf::{
-    Cardinality, Error, MAPPING_FILE, Object, Options, Subject, by_class, grouped, read, shapes,
-    write,
+    Cardinality, Error, MAPPING_FILE, Object, Options, Subject, read, shapes, write,
 };
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
@@ -52,49 +50,63 @@ fn canonical() -> BTreeSet<String> {
         .collect()
 }
 
-/// How a test types its subjects: by class ([`by_class`]), or by a map of each subject's type.
-#[derive(Clone, Copy, Debug)]
-enum Typed<'a> {
-    ByClass,
-    Nodes(&'a HashMap<String, String>),
-}
-
-/// `triples` in the order given, a subject's run at a time, each run a [`Subject`] typed as
-/// `typed` says; a subject the map does not name has the label `""`, which no type has.
-fn subjects<'a>(
-    shapes: &'a Shapes,
-    typed: Typed<'a>,
+/// `triples` in the order given, a subject's run at a time, each run a [`Subject`] labelled as
+/// `nodes` says, the producer's typing; a subject the map does not name has the label `""`, which no
+/// type has.
+fn subjects(
+    nodes: &HashMap<String, String>,
     triples: Vec<Triple>,
-) -> LocalBoxStream<'a, Result<Subject, Error>> {
-    match typed {
-        Typed::ByClass => by_class(shapes.schema(), in_order(triples)).boxed_local(),
-        Typed::Nodes(nodes) => {
-            let mut runs: Vec<Subject> = Vec::new();
-            for t in triples {
-                match runs.last_mut() {
-                    Some(run) if run.triples[0].subject == t.subject => run.triples.push(t),
-                    _ => runs.push(Subject {
-                        label: nodes
-                            .get(&t.subject.to_string()[1..].trim_end_matches('>').to_owned())
-                            .cloned()
-                            .unwrap_or_default(),
-                        triples: vec![t],
-                    }),
-                }
-            }
-            futures::stream::iter(runs.into_iter().map(Ok)).boxed_local()
+) -> impl futures::Stream<Item = Result<Subject, Error>> + use<> {
+    let mut runs: Vec<Subject> = Vec::new();
+    for t in triples {
+        match runs.last_mut() {
+            Some(run) if run.triples[0].subject == t.subject => run.triples.push(t),
+            _ => runs.push(Subject {
+                label: nodes
+                    .get(&t.subject.to_string()[1..].trim_end_matches('>').to_owned())
+                    .cloned()
+                    .unwrap_or_default(),
+                triples: vec![t],
+            }),
         }
     }
+    futures::stream::iter(runs.into_iter().map(Ok))
 }
 
-/// `triples` grouped by subject, as [`grouped`] streams them.
+/// `triples` grouped by subject, the subjects in order, each one's triples once each.
 fn sorted(triples: Vec<Triple>) -> Vec<Triple> {
-    block_on(futures::TryStreamExt::try_collect(grouped(triples))).expect("grouped")
+    let mut by_subject: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    let mut parsed: HashMap<String, Triple> = HashMap::new();
+    for t in triples {
+        let line = t.to_string();
+        by_subject
+            .entry(t.subject.to_string())
+            .or_default()
+            .insert(line.clone());
+        parsed.insert(line, t);
+    }
+    by_subject
+        .into_values()
+        .flatten()
+        .map(|line| parsed[&line].clone())
+        .collect()
+}
+
+/// The type of each subject of `people.ttl`, as its producer would state it.
+fn people_nodes() -> HashMap<String, String> {
+    ["alice", "bob", "carol", "dave"]
+        .map(|p| (format!("https://example.org/{p}"), "Person".to_owned()))
+        .into_iter()
+        .chain([(
+            "https://example.org/acme".to_owned(),
+            "Organization".to_owned(),
+        )])
+        .collect()
 }
 
 fn round_trip(
     shapes: &Shapes,
-    typed: Typed<'_>,
+    nodes: &HashMap<String, String>,
     chunk_size: u64,
 ) -> (graphar_rdf::Written, BTreeSet<String>) {
     let store = InMemory::new();
@@ -108,7 +120,7 @@ fn round_trip(
         &store,
         &root,
         shapes,
-        subjects(shapes, typed, sorted(people())),
+        subjects(nodes, sorted(people())),
         &options,
     ))
     .unwrap_or_else(|e| panic!("written: {e}"));
@@ -124,9 +136,22 @@ fn shacl_and_shex_make_one_schema() {
     let shexj = shapes::shex::from_json(&data("people.shex.json")).expect("ShExJ");
     let shexc = shapes::shex::from_compact(&data("people.shex")).expect("ShExC");
     let (shacl, shexj, shexc) = (shacl.schema(), shexj.schema(), shexc.schema());
-    // ShEx `max` defaults to 1, SHACL's to unbounded: the documents say the same.
-    assert_eq!(shacl, shexj);
-    assert_eq!(shacl, shexc);
+    // ShEx `max` defaults to 1, SHACL's to unbounded: the documents say the same, but for one
+    // minimum. ShEx's `min` defaults to 1 as well, so `schema:name rdf:langString` requires an
+    // Organization's name, where the SHACL document gives it no `sh:minCount`.
+    assert_eq!(shexj, shexc);
+    let name = |schema: &graphar_rdf::Schema| schema.vertices[0].columns[1].clone();
+    assert_eq!(
+        (
+            name(shacl).predicate.as_str(),
+            name(shacl).min,
+            name(shexc).min
+        ),
+        ("https://schema.org/name", 0, 1)
+    );
+    let mut required = shacl.clone();
+    required.vertices[0].columns[1].min = 1;
+    assert_eq!(&required, shexc);
     // A type is a shape, named by it; the class it fixes is no column.
     assert_eq!(
         shacl
@@ -175,26 +200,15 @@ fn shacl_and_shex_make_one_schema() {
 }
 
 #[test]
-fn every_triple_comes_back_at_every_chunk_size_by_class_or_by_node() {
+fn every_triple_comes_back_at_every_chunk_size_under_every_typing() {
     let shacl = shapes::shacl::from_turtle(&data("people.shacl.ttl")).expect("SHACL");
     let shex = shapes::shex::from_compact(&data("people.shex")).expect("ShExC");
-    let nodes: HashMap<String, String> = ["alice", "bob", "carol", "dave"]
-        .map(|p| (format!("https://example.org/{p}"), "Person".to_owned()))
-        .into_iter()
-        .chain([(
-            "https://example.org/acme".to_owned(),
-            "Organization".to_owned(),
-        )])
-        .collect();
+    let nodes = people_nodes();
     let given = canonical();
     assert_ne!(given, set(people()), "the data has non-canonical forms");
-    for (name, shapes, typed) in [
-        ("SHACL by class", &shacl, Typed::ByClass),
-        ("ShEx by class", &shex, Typed::ByClass),
-        ("by node", &shacl, Typed::Nodes(&nodes)),
-    ] {
+    for (name, shapes) in [("SHACL", &shacl), ("ShEx", &shex)] {
         for chunk_size in [1, 2, 3, 1 << 20] {
-            let (written, back) = round_trip(shapes, typed, chunk_size);
+            let (written, back) = round_trip(shapes, &nodes, chunk_size);
             let missing: Vec<_> = given.difference(&back).collect();
             let extra: Vec<_> = back.difference(&given).collect();
             assert!(
@@ -263,6 +277,31 @@ _:a1 a ex:Address ; ex:city "Oxford" ; ex:resident ex:alice, ex:bob .
 _:a2 a ex:Address ; ex:resident ex:bob .
 "#;
 
+/// `triples` grouped by subject, each subject labelled with the local name of its `rdf:type`, as
+/// the producer of the blank-node fixture states its typing.
+fn typed(triples: Vec<Triple>) -> impl futures::Stream<Item = Result<Subject, Error>> + use<> {
+    let mut runs: Vec<Subject> = Vec::new();
+    for t in sorted(triples) {
+        match runs.last_mut() {
+            Some(run) if run.triples[0].subject == t.subject => run.triples.push(t),
+            _ => runs.push(Subject {
+                label: String::new(),
+                triples: vec![t],
+            }),
+        }
+    }
+    for run in &mut runs {
+        run.label = run
+            .triples
+            .iter()
+            .find(|t| t.predicate.as_str() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+            .map(|t| t.object.to_string())
+            .and_then(|c| c.trim_end_matches('>').rsplit('/').next().map(str::to_owned))
+            .unwrap_or_default();
+    }
+    futures::stream::iter(runs.into_iter().map(Ok))
+}
+
 fn turtle(text: &str) -> Vec<Triple> {
     TurtleParser::new()
         .for_slice(text.as_bytes())
@@ -293,7 +332,7 @@ fn a_blank_node_shape_is_a_table_of_blank_nodes() {
                 &store,
                 &root,
                 &shapes,
-                by_class(shapes.schema(), grouped(given.clone())),
+                typed(given.clone()),
                 &options,
             ))
             .unwrap_or_else(|e| panic!("written: {e}"));
@@ -332,7 +371,7 @@ fn a_node_of_the_other_kind_is_refused() {
             &InMemory::new(),
             &Path::from("g"),
             &shapes,
-            by_class(shapes.schema(), grouped(triples)),
+            typed(triples),
             &Options::default(),
         ))
         .expect_err(extra);
@@ -387,7 +426,7 @@ fn rdf_type_is_a_predicate_like_any_other() {
         &store,
         &root,
         &shapes,
-        subjects(&shapes, Typed::Nodes(&nodes), sorted(triples.clone())),
+        subjects(&nodes, sorted(triples.clone())),
         &Options::default(),
     ))
     .expect("written");
@@ -411,9 +450,9 @@ fn a_graph_that_does_not_conform_is_refused_and_nothing_written() {
     let xsd = "http://www.w3.org/2001/XMLSchema#";
     let rdf_type = graphar_rdf::RDF_TYPE;
     use Refused::{Typing as T, Unplaced as U};
-    // The extra triple, and how it is refused when the subjects are typed by class: a subject
-    // whose classes fix no shape has no type, and placement refuses every other triple with no
-    // place.
+    // The extra triple, and how it is refused when each subject's type is assumed from a map of
+    // people.ttl's subjects: a subject the map does not name has no type, and placement refuses
+    // every other triple with no place.
     for (extra, expected) in [
         (
             format!("<{ex}bob> <{rdf_type}> <{ex}Employee>"),
@@ -465,7 +504,7 @@ fn a_graph_that_does_not_conform_is_refused_and_nothing_written() {
             &store,
             &Path::from("g"),
             &shapes,
-            by_class(shapes.schema(), grouped(triples)),
+            subjects(&people_nodes(), sorted(triples.collect())),
             &Options::default(),
         ))
         .expect_err(&extra);
@@ -565,7 +604,7 @@ fn the_shape_document_is_saved_as_it_was_read() {
             &store,
             &Path::from("g"),
             shapes,
-            by_class(shapes.schema(), grouped(people())),
+            subjects(&people_nodes(), sorted(people())),
             &Options::default(),
         ))
         .expect("written");
@@ -621,11 +660,6 @@ fn the_shape_document_is_saved_as_it_was_read() {
     }
 }
 
-/// `triples` as a stream in the order given, which [`write`] takes grouped by subject.
-fn in_order(triples: Vec<Triple>) -> impl futures::Stream<Item = Result<Triple, Error>> + Unpin {
-    futures::stream::iter(triples.into_iter().map(Ok))
-}
-
 /// The triples of `subjects`, in that order, each subject's together.
 fn by_subjects(triples: &[Triple], subjects: &[&str]) -> Vec<Triple> {
     subjects
@@ -675,7 +709,7 @@ fn a_subject_that_reappears_is_refused_and_no_graph_is_committed() {
         &store,
         &Path::from("g"),
         &shapes,
-        by_class(shapes.schema(), in_order(triples)),
+        subjects(&people_nodes(), triples),
         &options,
     ))
     .expect_err("alice twice");
@@ -723,7 +757,7 @@ fn a_subject_has_its_own_triples_and_a_type_of_the_schema() {
         triples: alice.clone(),
     });
     assert!(
-        matches!(&err, Error::Typing { subject, types }
+        matches!(&err, Error::Typing { subject, types, .. }
             if subject == "https://example.org/alice" && types == &["Robot"]),
         "{err}"
     );
@@ -770,7 +804,7 @@ fn an_edge_may_name_a_subject_before_or_after_it_in_every_order() {
     assert_eq!(orders.len(), 120);
     for order in &orders {
         let triples = by_subjects(&people(), order);
-        for typed in [Typed::Nodes(&nodes), Typed::ByClass] {
+        {
             for chunk_size in [1, 2, 1 << 20] {
                 let store = InMemory::new();
                 let root = Path::from("g");
@@ -782,7 +816,7 @@ fn an_edge_may_name_a_subject_before_or_after_it_in_every_order() {
                     &store,
                     &root,
                     &shapes,
-                    subjects(&shapes, typed, triples.clone()),
+                    subjects(&nodes, triples.clone()),
                     &options,
                 ))
                 .unwrap_or_else(|e| panic!("{order:?}, chunk {chunk_size}: {e}"));
@@ -815,7 +849,7 @@ fn an_edge_may_name_a_subject_before_or_after_it_in_every_order() {
         &InMemory::new(),
         &Path::from("g"),
         &shapes,
-        subjects(&shapes, Typed::Nodes(&nodes), triples),
+        subjects(&nodes, triples),
         &Options::default(),
     ))
     .expect_err("bob is no organization");
@@ -884,10 +918,8 @@ fn a_graph_of_many_chunks_under_every_type_streams_back() {
     assert_eq!(order.len(), 12);
     let streamed = by_subjects(&triples, &order);
     assert_eq!(streamed.len(), triples.len());
-    for (name, typed) in [
-        ("by node", Typed::Nodes(&nodes)),
-        ("by class", Typed::ByClass),
-    ] {
+    {
+        let name = "by node";
         let store = InMemory::new();
         let root = Path::from("g");
         let options = Options {
@@ -898,7 +930,7 @@ fn a_graph_of_many_chunks_under_every_type_streams_back() {
             &store,
             &root,
             &shapes,
-            subjects(&shapes, typed, streamed.clone()),
+            subjects(&nodes, streamed.clone()),
             &options,
         ))
         .unwrap_or_else(|e| panic!("{name}: {e}"));

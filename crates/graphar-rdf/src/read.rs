@@ -20,7 +20,7 @@ use crate::{RDF_TYPE, SUBJECT};
 
 /// **The triples of the graph under `root`**: its [`plan`] evaluated over the tables — for each
 /// map, each row of its source, and of it the triple of each branch whose three terms are bound.
-/// `mapping.ttl` and `mapping.r2rml.ttl` serialize the same plan.
+/// `mapping.ttl` serializes the same plan.
 ///
 /// # Errors
 /// What the store or the readers refuse, and a table that does not hold what `info` says.

@@ -153,7 +153,7 @@ type Node = Quad_Subject | Quad_Object;
 const unsupported = (what: string) => new GraphArError('unsupported', `${MAPPING_FILE}: ${what}`, { document: MAPPING_FILE });
 const invalid = (what: string) => new GraphArError('invalid', `${MAPPING_FILE}: ${what}`, { document: MAPPING_FILE });
 
-/** A plain or delimited SQL identifier, as RML-IO and R2RML read a column or a table name. */
+/** A plain or delimited SQL identifier, as RML-IO reads a column or a table name. */
 const IDENTIFIER = /^(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")+")$/;
 /** The name an identifier names: a delimited one undelimited. */
 const named = (identifier: string): string =>
