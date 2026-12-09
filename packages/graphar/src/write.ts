@@ -116,8 +116,8 @@ async function* labelled(
 /**
  * **Writes `source` as an Apache GraphAr graph** through `put`. For RDF, `graphar-rdf`'s writer:
  * a vertex type per shape and an edge type per property between shapes, each subject the type of
- * the shape its label names ({@link RdfSource}), the mapping `mapping.ttl` (and
- * `mapping.r2rml.ttl`) and the shape document beside the tables, and the graph document last,
+ * the shape its label names ({@link RdfSource}), the mapping `mapping.ttl` and the shape document
+ * beside the tables, and the graph document last,
  * naming both in `extra_info`, so {@link attach} reads it back with {@link Graph.rdf}. A chunk is
  * put as soon as it fills: it streams, holding every subject's IRI, a chunk per type and a batch
  * of subjects.

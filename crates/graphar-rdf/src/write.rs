@@ -1,6 +1,6 @@
 //! Triples and a schema to a GraphAr graph.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -27,8 +27,8 @@ use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_ty
 use crate::shapes::Shapes;
 use crate::term::{Value, parse};
 use crate::{
-    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, R2RML_FILE, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY,
-    SUBJECT, plan, r2rml, rml,
+    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY, SUBJECT, plan,
+    rml,
 };
 
 /// How [`write()`] writes.
@@ -83,7 +83,7 @@ pub struct Subject {
 }
 
 /// **Writes the subjects of `subjects` as the GraphAr graph `shapes` describe**, under `root`:
-/// every vertex table, every edge table, `mapping.ttl` and `mapping.r2rml.ttl`, the shape
+/// every vertex table, every edge table, `mapping.ttl`, the shape
 /// document, and the information files last, so a reader that finds the graph document finds
 /// everything it names.
 ///
@@ -138,7 +138,7 @@ pub struct Subject {
 /// **A refused graph is not committed.** The information files are written last, and only once
 /// every triple is placed, so on any refusal there is no graph document, and no reader finds a
 /// graph. What had been written by then is left: the full chunks of each vertex type and the parts
-/// of the edges from them, without count files, mappings, shape document or information files.
+/// of the edges from them, without count files, mapping, shape document or information files.
 /// Nothing deletes them; a write to the same root overwrites them. Write into an empty root: one
 /// that holds a graph keeps its information files, which a refused write leaves naming chunks it
 /// has replaced.
@@ -201,16 +201,9 @@ pub async fn write(
         };
         sink.subject(subject, v, distinct(triples)).await?;
     }
-    let (vertices, edges, count, languages) = sink.finish().await?;
+    let (vertices, edges, count) = sink.finish().await?;
 
     put(store, root, MAPPING_FILE, text.into_bytes()).await?;
-    put(
-        store,
-        root,
-        R2RML_FILE,
-        ::rml::rdf::write_r2rml(&r2rml(&plan, &languages)?, Some(MAPPING_BASE))?.into_bytes(),
-    )
-    .await?;
     put(store, root, file, shapes.text().as_bytes().to_vec()).await?;
     write_info(store, root, &info).await?;
     Ok(Written {
@@ -285,8 +278,6 @@ struct Sink<'a> {
     /// The forward references, by the IRI they wait for.
     waiting: HashMap<String, Vec<Waiting>>,
     arrivals: u64,
-    /// The languages of each language-tagged column, which R2RML writes a triples map apiece.
-    languages: BTreeMap<String, BTreeSet<String>>,
     triples: u64,
 }
 
@@ -331,7 +322,6 @@ impl<'a> Sink<'a> {
             destination: schema.edges.iter().map(|e| index(&e.destination)).collect(),
             waiting: HashMap::new(),
             arrivals: 0,
-            languages: BTreeMap::new(),
             triples: 0,
         }
     }
@@ -435,18 +425,8 @@ impl<'a> Sink<'a> {
         self.triples += ts.len() as u64;
 
         let open = &mut self.open[v];
-        for (c, (column, mut cell)) in vertex.columns.iter().zip(cells).enumerate() {
+        for (c, mut cell) in cells.into_iter().enumerate() {
             cell.sort_by_key(crate::term::lexical_of);
-            if column.storage() == Storage::LangString {
-                let tags = cell.iter().filter_map(|value| match value {
-                    Value::Text(t) => t.split_once('@').map(|(tag, _)| tag.to_owned()),
-                    _ => None,
-                });
-                self.languages
-                    .entry(format!("{}/{}", vertex.label, column.name))
-                    .or_default()
-                    .extend(tags);
-            }
             open.cells[c].push(cell);
         }
         open.subjects.push(subject);
@@ -581,19 +561,9 @@ impl<'a> Sink<'a> {
 
     /// Refuses an edge to a subject that never arrived, then writes every open chunk, the parts
     /// from them, and the count files: the rows of each vertex type, the edges of each edge type,
-    /// the triples, and the languages of each tagged column.
+    /// and the triples.
     #[allow(clippy::type_complexity)]
-    async fn finish(
-        mut self,
-    ) -> Result<
-        (
-            Vec<(String, u64)>,
-            Vec<(String, u64)>,
-            u64,
-            BTreeMap<String, BTreeSet<String>>,
-        ),
-        Error,
-    > {
+    async fn finish(mut self) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>, u64), Error> {
         let schema = self.schema;
         if let Some(w) = self.waiting.values().flatten().min_by_key(|w| w.arrival) {
             let Target::Ahead(t) = &self.parts[w.edge][&w.part].pairs[w.slot].1 else {
@@ -625,7 +595,7 @@ impl<'a> Sink<'a> {
             .await?;
             edges.push((edge.triple(), self.edges[e]));
         }
-        Ok((vertices, edges, self.triples, self.languages))
+        Ok((vertices, edges, self.triples))
     }
 }
 

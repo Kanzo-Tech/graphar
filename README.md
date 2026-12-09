@@ -9,7 +9,7 @@ builds for `wasm32-unknown-unknown`.
 | --- | --- |
 | [`graphar-info`](crates/graphar-info) | The information files: `GraphInfo`, `VertexInfo`, `EdgeInfo` and their parts, loaded from and dumped to YAML, and validated. No IO of its own |
 | [`graphar-parquet`](crates/graphar-parquet) | The data files in Parquet: vertex chunks, adjacency lists, offsets, edge properties and the count files, written and read through any [`object_store`](https://docs.rs/object_store), each chunk one row group whose Parquet `Statistics` carry its distinct counts. No runtime: its wasm32 build reaches no `tokio` |
-| [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) and R2RML (`mapping.r2rml.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written; `read` gives back the triples written, up to canonical lexical form |
+| [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written; `read` gives back the triples written, up to canonical lexical form |
 | [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, a vertex, the edges of a type, the edges at a vertex, search, common values, and patterns across types as SQL (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. A graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes) is also read as RDF, `graph.rdf`: each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which `triples(pattern)` runs. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, subjects } })`, an RDF graph, each subject labelled with its shape, written through `graphar-rdf`'s streaming writer built for wasm32 (`bindings/graphar-rdf`), every file through the host's `put`; the only entry that loads WebAssembly |
 
 They are tested against every information file and the Parquet data of
@@ -76,10 +76,9 @@ the subject and the types it was given, the subject and the predicate it lacks, 
 that has no place and why, and is not committed: the information files are written last, and only
 once every triple has its place. A literal is stored as its value, so `"031"^^xsd:integer` reads
 back as `"31"^^xsd:integer`. The reading is one plan in the mapping algebra of Min Oo and Hartig
-(ESWC 2025), which `read` evaluates and which is written twice: as RML-Core, with the language of a
-tagged string read per row, and as R2RML, whose language is a constant, with a triples map per
-language the column holds. Both delimit every SQL identifier and write standard SQL, and
-[`conformance/rml/run.py`](conformance/rml/run.py) runs both in CI through Morph-KGC on DuckDB and
+(ESWC 2025), which `read` evaluates and which is written as RML-Core, with the language of a
+tagged string read per row. It delimits every SQL identifier and writes standard SQL, and
+[`conformance/rml/run.py`](conformance/rml/run.py) runs it in CI through Morph-KGC on DuckDB and
 PostgreSQL and RMLMapper on PostgreSQL, against the triples written. One defect of RMLMapper 8.1.0
 is explained rather than hidden there: booleans read from PostgreSQL as `t`/`f`. And
 [`conformance/rml/algemaploom.py`](conformance/rml/algemaploom.py) checks that AlgeMapLoom
@@ -99,7 +98,7 @@ edge whose destination never does is refused at the end. A row's internal id is 
 within its type. A refused stream leaves the full chunks and parts it wrote, with no count file,
 mapping or information file, and nothing deletes them: write into an empty root.
 
-Mapping and shapes are each their own file. The mapping is RML-Core (and R2RML) and says only how
+Mapping and shapes are each their own file. The mapping is RML-Core and says only how
 each table and column becomes triples; each vertex type's triples map adds one statement,
 `dct:conformsTo` its shape, which generates no triple and is what the producer's typing says of
 every row. The writer saves the shape document beside the graph exactly as it read it, as

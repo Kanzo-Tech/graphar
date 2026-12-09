@@ -3,7 +3,7 @@
 //! against it, a column per property it declares, and an edge type per property whose values are
 //! nodes of another shape. `rdf:type` is a predicate like any other. The RDF
 //! reading of those tables is a plan in the mapping algebra of Min Oo and Hartig, written beside
-//! them in RML-Core as `mapping.ttl` and in R2RML as `mapping.r2rml.ttl`.
+//! them in RML-Core as `mapping.ttl`.
 //!
 //! - [`Schema`] is that reading: per vertex type its shape and the class the shape fixes, if any,
 //!   per column its predicate, object kind and cardinality, per edge type its predicate. A shape
@@ -11,19 +11,18 @@
 //!   from its program's graph type), whose types have no shape.
 //! - [`plan()`] is the reading of a [`Schema`] in the algebra: a union of [`Map`]s, one per vertex
 //!   type, per edge type and per multi-valued or language-tagged column. It reads no data, so a
-//!   host can ask for it, or for [`mapping()`], its RML-Core text, before writing. [`rml()`] and
-//!   [`r2rml()`] make it a mapping in the AST of the `rml` crate (Kanzo-Tech/rml), which writes
-//!   both texts: graphar-rdf says what the tables mean, and how a mapping is written is `rml`'s.
-//!   R2RML needs the languages a column holds, which only the data has.
+//!   host can ask for it, or for [`mapping()`], its RML-Core text, before writing. [`rml()`] makes
+//!   it a mapping in the AST of the `rml` crate (Kanzo-Tech/rml), which writes the text:
+//!   graphar-rdf says what the tables mean, and how a mapping is written is `rml`'s.
 //! - [`Subject`] is one subject's triples with its vertex type, the shape it validates against, as
 //!   its producer states it: the **typing**, which the writer assumes.
 //! - [`write()`] streams the subjects, places every triple by the schema and writes the graph,
-//!   each chunk one row group whose Parquet `Statistics` carry its distinct counts, then the two
-//!   mappings, then the shape document as it was read, then the information files.
+//!   each chunk one row group whose Parquet `Statistics` carry its distinct counts, then the
+//!   mapping, then the shape document as it was read, then the information files.
 //! - [`read()`] is the plan evaluated over the written tables, natively: the triples it reads are
 //!   the triples [`write()`] was given, up to the canonical lexical form of a literal
-//!   (**Statement R**). The same holds through a processor that runs either mapping on the tables;
-//!   `conformance/rml` runs Morph-KGC and RMLMapper on both, and checks that AlgeMapLoom translates
+//!   (**Statement R**). The same holds through a processor that runs the mapping on the tables;
+//!   `conformance/rml` runs Morph-KGC and RMLMapper on it, and checks that AlgeMapLoom translates
 //!   `mapping.ttl` into the same plan.
 //!
 //! **Closed.** Only a conforming graph is written: every subject an IRI of exactly one type,
@@ -62,7 +61,7 @@ pub mod shapes;
 mod term;
 mod write;
 
-pub use mapping::{MAPPING_BASE, mapping, r2rml, rml};
+pub use mapping::{MAPPING_BASE, mapping, rml};
 pub use plan::{Expr, Map, Plan, Source, plan};
 pub use read::read;
 pub use schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Storage, VertexType};
@@ -82,9 +81,7 @@ pub const SUBJECT: &str = "subject";
 
 /// The name of the RML-Core document [`write()`] puts beside the information files.
 pub const MAPPING_FILE: &str = "mapping.ttl";
-/// The name of the R2RML document [`write()`] puts beside it.
-pub const R2RML_FILE: &str = "mapping.r2rml.ttl";
-/// The name [`write()`] saves a SHACL shapes graph in Turtle as, beside the mappings.
+/// The name [`write()`] saves a SHACL shapes graph in Turtle as, beside the mapping.
 pub const SHACL_FILE: &str = "shapes.ttl";
 /// The name [`write()`] saves a ShEx schema in ShExC as.
 pub const SHEXC_FILE: &str = "shapes.shex";

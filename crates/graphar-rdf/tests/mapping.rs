@@ -156,7 +156,7 @@ fn a2_refuses_one_iri_for_two_things() {
 }
 
 #[test]
-fn rml_and_r2rml_are_one_plan_and_r2rml_has_a_map_per_language() {
+fn the_mapping_is_the_plan_and_reads_each_language_per_row() {
     let plan = graphar_rdf::plan(&schema()).expect("a plan");
     let rml = graphar_rdf::rml(&plan).expect("RML");
     assert_eq!(
@@ -168,33 +168,8 @@ fn rml_and_r2rml_are_one_plan_and_r2rml_has_a_map_per_language() {
     assert!(algebra.contains("toLangLiteral(value, lang)"), "{algebra}");
     assert!(algebra.starts_with("∪("));
 
-    let languages = [(
-        "Order/labels".to_owned(),
-        ["en", "es"].map(String::from).into(),
-    )]
-    .into();
-    let r2rml = rml::rdf::write_r2rml(
-        &graphar_rdf::r2rml(&plan, &languages).expect("R2RML"),
-        Some(graphar_rdf::MAPPING_BASE),
-    )
-    .expect("R2RML is written");
-    let triples: Vec<_> = TurtleParser::new()
-        .with_base_iri("http://example.org/mapping.r2rml.ttl")
-        .expect("a base")
-        .for_slice(r2rml.as_bytes())
-        .collect::<Result<_, _>>()
-        .expect("R2RML is Turtle");
-    let language = |tag: &str| {
-        triples.iter().any(|t| {
-            t.predicate.as_str() == "http://www.w3.org/ns/r2rml#language"
-                && matches!(&t.object, Term::Literal(l) if l.value() == tag)
-        })
-    };
-    assert!(language("en") && language("es"));
-    assert!(r2rml.contains("WHERE q.\\\"lang\\\" = 'es'"), "{r2rml}");
-    // `note` holds no language here, so it has no triples map: it would read nothing.
-    assert!(!r2rml.contains("Order/note"));
-    assert!(!r2rml.contains("languageMap"));
+    let text = mapping(&schema()).expect("RML");
+    assert!(text.contains("languageMap"), "{text}");
 }
 
 #[test]
