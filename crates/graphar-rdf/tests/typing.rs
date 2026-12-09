@@ -1,15 +1,12 @@
-//! The two typings, on the running example of the paper: Don Quijote, Sancho and their mounts.
-//! A node's type is the shape it validates against, and `rdf:type` is a predicate like any other.
-//!
-//! - **validated** ([`validated`]): rudof decides each subject's shape, and a subject of no shape,
-//!   or of two, is refused with the shapes it got;
-//! - **assumed** (a [`Subject`] stream the producer types): only placing checks, and placing
-//!   refuses a subject without what its shape requires.
+//! The typing the writer assumes, on the running example of the paper: Don Quijote, Sancho and
+//! their mounts. A node's type is the shape it validates against, as its producer states it in each
+//! [`Subject`], and `rdf:type` is a predicate like any other; placing checks the structure of the
+//! shape, and refuses a subject without what its shape requires.
 
+use futures::TryStreamExt;
 use futures::executor::block_on;
-use futures::{StreamExt, TryStreamExt};
 use graphar_rdf::shapes::{self, Shapes};
-use graphar_rdf::{Error, Options, RDF_TYPE, Subject, by_class, grouped, read, validated, write};
+use graphar_rdf::{Error, Options, RDF_TYPE, Subject, read, write};
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
 use oxrdf::Triple;
@@ -90,148 +87,8 @@ fn listed(store: &InMemory) -> Vec<String> {
         .collect()
 }
 
-fn typings(shapes: &Shapes, triples: Vec<Triple>) -> Vec<(String, String)> {
-    block_on(validated(shapes, triples).try_collect::<Vec<_>>())
-        .expect("typed")
-        .into_iter()
-        .map(|s| (s.triples[0].subject.to_string(), s.label))
-        .collect()
-}
-
 fn node(local: &str) -> String {
     format!("<http://ex.org/{local}>")
-}
-
-#[test]
-fn the_running_example_is_typed_by_validation_and_reads_back() {
-    for (name, shapes) in [
-        ("ShEx", shapes::shex::from_compact(SHEX).expect("ShExC")),
-        ("SHACL", shapes::shacl::from_turtle(SHACL).expect("SHACL")),
-    ] {
-        let given = turtle(QUIJOTE);
-        assert_eq!(
-            typings(&shapes, given.clone()),
-            [
-                (node("quijote"), "Character".to_owned()),
-                (node("rocinante"), "Mount".to_owned()),
-                (node("rucio"), "Mount".to_owned()),
-                (node("sancho"), "Character".to_owned()),
-            ],
-            "{name}"
-        );
-        let (store, result) = written(&shapes, validated(&shapes, given.clone()));
-        let written = result.unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(
-            written.vertices,
-            [("Character".to_owned(), 2), ("Mount".to_owned(), 2)]
-        );
-        assert_eq!(
-            written.edges,
-            [("Character_rides_Mount".to_owned(), 2)],
-            "{name}"
-        );
-        let back = block_on(read(
-            &store,
-            &Path::from("g"),
-            &written.info,
-            shapes.schema(),
-        ))
-        .expect("read");
-        assert_eq!(set(back), set(given), "{name}");
-    }
-}
-
-#[test]
-fn a_node_has_the_shape_it_validates_against_whatever_its_class_says() {
-    // No shape fixes a class: `rdf:type` is a column of IRIs like any other, and rocinante, which
-    // claims to be a Character, validates against Mount alone (a Character has no species).
-    let shapes = shapes::shex::from_compact(
-        "PREFIX ex: <http://ex.org/>
-         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-         PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-         <http://ex.org/shapes/Character> CLOSED {
-           a IRI * ; ex:name rdf:langString + ; ex:age xsd:integer ? ;
-           ex:rides @<http://ex.org/shapes/Mount> ?
-         }
-         <http://ex.org/shapes/Mount> CLOSED {
-           a IRI * ; ex:name rdf:langString + ; ex:species xsd:string
-         }",
-    )
-    .expect("ShExC");
-    let given = turtle(&QUIJOTE.replace("ex:rocinante a ex:Mount", "ex:rocinante a ex:Character"));
-    assert_eq!(
-        typings(&shapes, given.clone()),
-        [
-            (node("quijote"), "Character".to_owned()),
-            (node("rocinante"), "Mount".to_owned()),
-            (node("rucio"), "Mount".to_owned()),
-            (node("sancho"), "Character".to_owned()),
-        ]
-    );
-    // By class there is nothing to read the type off: no shape fixes one.
-    let err = block_on(by_class(shapes.schema(), grouped(given.clone())).try_collect::<Vec<_>>())
-        .expect_err("no shape fixes a class");
-    assert!(matches!(err, Error::Typing { .. }), "{err}");
-    let (store, result) = written(&shapes, validated(&shapes, given.clone()));
-    let written = result.expect("written");
-    let back = block_on(read(
-        &store,
-        &Path::from("g"),
-        &written.info,
-        shapes.schema(),
-    ))
-    .expect("read");
-    // rocinante's `rdf:type ex:Character` is a value of Mount's `type` column, and reads back.
-    assert_eq!(set(back), set(given));
-}
-
-#[test]
-fn a_node_of_no_shape_or_of_two_is_refused_and_nothing_written() {
-    let shapes = shapes::shex::from_compact(SHEX).expect("ShExC");
-    // A Character with no name validates against neither shape.
-    let nameless = turtle(&QUIJOTE.replace(
-        r#"ex:sancho a ex:Character ; ex:name "Sancho Panza"@es, "Sancho Panza"@en ;"#,
-        "ex:sancho a ex:Character ;",
-    ));
-    let (store, result) = written(&shapes, validated(&shapes, nameless));
-    let err = result.expect_err("refused");
-    let Error::Typing {
-        subject,
-        types,
-        reasons,
-    } = &err
-    else {
-        panic!("{err}");
-    };
-    assert_eq!(subject, "http://ex.org/sancho");
-    assert!(types.is_empty(), "{err}");
-    assert_eq!(reasons.len(), 2, "a reason per shape: {err}");
-    assert!(
-        err.to_string().contains("validates against no shape"),
-        "{err}"
-    );
-    assert!(listed(&store).is_empty(), "{:?}", listed(&store));
-
-    // Two shapes that a node with only a name both describe.
-    let two = shapes::shex::from_compact(
-        "PREFIX ex: <http://ex.org/>
-         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-         PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-         <http://ex.org/shapes/Named> CLOSED { ex:name rdf:langString + }
-         <http://ex.org/shapes/Aged> CLOSED { ex:name rdf:langString + ; ex:age xsd:integer ? }",
-    )
-    .expect("ShExC");
-    let (store, result) = written(
-        &two,
-        validated(&two, turtle(r#"ex:rucio ex:name "Rucio"@es ."#)),
-    );
-    let err = result.expect_err("refused");
-    assert!(
-        matches!(&err, Error::Typing { subject, types, .. }
-            if subject == "http://ex.org/rucio" && types == &["Aged", "Named"]),
-        "{err}"
-    );
-    assert!(listed(&store).is_empty());
 }
 
 /// `triples` as one [`Subject`] per subject, each labelled `label` of `labels` by its subject's
@@ -244,8 +101,9 @@ fn assumed(triples: Vec<Triple>, labels: &[(&str, &str)]) -> Vec<Result<Subject,
             .map(|(_, l)| (*l).to_owned())
             .expect("a label")
     };
-    block_on(grouped(triples).try_collect::<Vec<_>>())
-        .expect("grouped")
+    let mut triples = triples;
+    triples.sort_by_key(|t| t.subject.to_string());
+    triples
         .chunk_by(|a, b| a.subject == b.subject)
         .map(|run| {
             Ok(Subject {
@@ -319,7 +177,7 @@ fn a_required_reference_is_a_minimum_of_its_edge_type() {
     let edge = &shapes.schema().edges[0];
     assert_eq!((edge.label.as_str(), edge.min), ("rides", 1));
     let triples = turtle(&QUIJOTE.replace(" ; ex:rides ex:rucio", ""));
-    // Under either typing: the assumed one refuses it placing, the validated one validating.
+    // Placing refuses it: sancho rides nothing.
     let (_, result) = written(
         &shapes,
         futures::stream::iter(assumed(triples.clone(), &LABELS)),
@@ -330,13 +188,74 @@ fn a_required_reference_is_a_minimum_of_its_edge_type() {
             if subject == "http://ex.org/sancho" && predicate == "http://ex.org/rides"),
         "{err}"
     );
-    let err = block_on(validated(&shapes, triples).collect::<Vec<_>>())
-        .into_iter()
-        .find_map(Result::err)
-        .expect("refused");
-    assert!(
-        matches!(&err, Error::Typing { subject, types, .. }
-            if subject == "http://ex.org/sancho" && types.is_empty()),
-        "{err}"
+}
+
+#[test]
+fn the_running_example_reads_back() {
+    for (name, shapes) in [
+        ("ShEx", shapes::shex::from_compact(SHEX).expect("ShExC")),
+        ("SHACL", shapes::shacl::from_turtle(SHACL).expect("SHACL")),
+    ] {
+        let given = turtle(QUIJOTE);
+        let (store, result) = written(
+            &shapes,
+            futures::stream::iter(assumed(given.clone(), &LABELS)),
+        );
+        let written = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            written.vertices,
+            [("Character".to_owned(), 2), ("Mount".to_owned(), 2)]
+        );
+        assert_eq!(
+            written.edges,
+            [("Character_rides_Mount".to_owned(), 2)],
+            "{name}"
+        );
+        let back = block_on(read(
+            &store,
+            &Path::from("g"),
+            &written.info,
+            shapes.schema(),
+        ))
+        .expect("read");
+        assert_eq!(set(back), set(given), "{name}");
+    }
+}
+
+#[test]
+fn a_node_has_the_shape_its_producer_gives_whatever_its_class_says() {
+    // No shape fixes a class: `rdf:type` is a column of IRIs like any other, and rocinante, which
+    // claims to be a Character, is a Mount because its producer made it one.
+    let shapes = shapes::shex::from_compact(
+        "PREFIX ex: <http://ex.org/>
+         PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+         PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+         <http://ex.org/shapes/Character> CLOSED {
+           a IRI * ; ex:name rdf:langString + ; ex:age xsd:integer ? ;
+           ex:rides @<http://ex.org/shapes/Mount> ?
+         }
+         <http://ex.org/shapes/Mount> CLOSED {
+           a IRI * ; ex:name rdf:langString + ; ex:species xsd:string
+         }",
+    )
+    .expect("ShExC");
+    let given = turtle(&QUIJOTE.replace("ex:rocinante a ex:Mount", "ex:rocinante a ex:Character"));
+    let (store, result) = written(
+        &shapes,
+        futures::stream::iter(assumed(given.clone(), &LABELS)),
     );
+    let written = result.expect("written");
+    assert_eq!(
+        written.vertices,
+        [("Character".to_owned(), 2), ("Mount".to_owned(), 2)]
+    );
+    let back = block_on(read(
+        &store,
+        &Path::from("g"),
+        &written.info,
+        shapes.schema(),
+    ))
+    .expect("read");
+    // rocinante's `rdf:type ex:Character` is a value of Mount's `type` column, and reads back.
+    assert_eq!(set(back), set(given));
 }

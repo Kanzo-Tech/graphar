@@ -16,7 +16,7 @@
 //! **A vertex type's triples map says which shape its subjects conform to**: `dct:conformsTo`
 //! (DCMI Metadata Terms, "an established standard to which the described resource conforms"),
 //! the shape's IRI, when the type was read from shapes. It generates no triple; it is the typing's
-//! meaning, which [`crate::Typing`] guaranteed of every row. That is the only triple outside
+//! meaning, which the producer's typing guarantees of every row. That is the only triple outside
 //! RML-Core and R2RML: the mapping says how the tables become triples and nothing about labels,
 //! which are the shapes' (`shapes.ttl`, …, beside it).
 //!

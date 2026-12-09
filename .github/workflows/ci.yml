@@ -60,9 +60,9 @@ jobs:
           rm -rf conformance/sample conformance/user_defined conformance/rdf
           cargo run -p graphar-parquet --example sample --locked -- conformance
           d=crates/graphar-rdf/tests/data
-          cargo run -p graphar-rdf --example write --locked -- $d/people.shacl.ttl $d/people.ttl conformance/rdf/shacl 2
-          cargo run -p graphar-rdf --example write --locked -- $d/people.shex $d/people.ttl conformance/rdf/shexc 2
-          cargo run -p graphar-rdf --example write --locked -- $d/people.shex.json $d/people.ttl conformance/rdf/shexj 2
+          cargo run -p graphar-rdf --example write --locked -- $d/people.shacl.ttl $d/people.ttl $d/people.labels conformance/rdf/shacl 2
+          cargo run -p graphar-rdf --example write --locked -- $d/people.shex $d/people.ttl $d/people.labels conformance/rdf/shexc 2
+          cargo run -p graphar-rdf --example write --locked -- $d/people.shex.json $d/people.ttl $d/people.labels conformance/rdf/shexj 2
           git add -N conformance
           git diff --exit-code --stat -- conformance
 
@@ -94,7 +94,7 @@ jobs:
       - name: the mappings on Morph-KGC and RMLMapper
         run: |
           d=crates/graphar-rdf/tests/data
-          cargo run -q -p graphar-rdf --example write --locked -- $d/people.shacl.ttl $d/people.ttl people 2
+          cargo run -q -p graphar-rdf --example write --locked -- $d/people.shacl.ttl $d/people.ttl $d/people.labels people 2
           python3 -I conformance/rml/run.py people $d/people.ttl \
             --pg "host=127.0.0.1 port=5432 user=postgres password=postgres" --rmlmapper rmlmapper.jar
       # AlgeMapLoom is not on crates.io: its translator is built at a pinned commit, on its own

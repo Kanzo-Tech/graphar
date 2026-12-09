@@ -1,15 +1,15 @@
 //! **`graphar-rdf`'s writer for JavaScript**: the module `@kanzo-tech/graphar/write` loads, and
-//! nothing else. It takes a shape document and the triples as N-Triples, a batch at a time, types
-//! each subject as the caller says — by validation ([`graphar_rdf::validated`]), holding the graph,
-//! or by the class its shape fixes ([`graphar_rdf::by_class`]), streaming — and writes the graph
-//! through the host's `put`, a file at a time, as each chunk fills.
+//! nothing else. It takes a shape document and the subjects, a batch at a time, each with the label
+//! of its shape, which the writer assumes, and its triples as N-Triples, and writes the graph
+//! through the host's `put`, a file at a time, as each chunk fills: memory is what
+//! [`graphar_rdf::write`] says, not the graph.
 
 use std::fmt;
 
 use async_trait::async_trait;
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use graphar_rdf::shapes::{Shapes, shacl, shex};
-use graphar_rdf::{Error, Options, by_class, validated};
+use graphar_rdf::{Error, Options, Subject};
 use js_sys::{AsyncIterator, Function, Promise, Uint8Array};
 use object_store::path::Path;
 use object_store::{
@@ -28,26 +28,22 @@ use wasm_bindgen_futures::JsFuture;
 /// promise, called once per file with its path relative to the graph's root.
 ///
 /// - `syntax` and `shapes`: the shape document, `shacl` (Turtle), `shexc` or `shexj`.
-/// - `typing`: `validated`, each subject the one shape rudof validates it against, the whole graph
-///   held to decide it; or `byClass`, each subject the shape that fixes its `rdf:type`, a shortcut
-///   that validates nothing beyond placing and streams.
-/// - `triples`: an async iterator of strings, each whole N-Triples lines; under `byClass` the
-///   triples grouped by subject (each subject's triples together).
+/// - `batches`: an async iterator of arrays of subjects, each a `[label, ntriples]` pair: the label
+///   of its vertex type, which the caller guarantees, and its triples as N-Triples.
 /// - `name`: the graph's name, `<name>.graph.yml`; `chunk_size`: the rows of each chunk.
 ///
 /// Answers `{ vertices: [[type, count]…], edges: [[edge, count]…], triples }`.
 ///
 /// # Errors
-/// What [`graphar_rdf::write`] and the typing refuse, the shape document's refusal, an unknown
-/// `typing`, a batch that is not N-Triples, and a rejected `put` or iterator, as an `Error` whose
-/// message says which.
+/// What [`graphar_rdf::write`] refuses, the shape document's refusal, a batch that is not an
+/// array of `[label, ntriples]`, and a rejected `put` or iterator, as an `Error` whose message says
+/// which.
 #[wasm_bindgen(js_name = writeRdf)]
 pub async fn write_rdf(
     put: Function,
     syntax: String,
     shapes: String,
-    typing: String,
-    triples: AsyncIterator,
+    batches: AsyncIterator,
     name: String,
     chunk_size: f64,
 ) -> Result<JsValue, JsError> {
@@ -61,14 +57,10 @@ pub async fn write_rdf(
             .build(),
     };
     let refused = |e: Error| JsError::new(&e.to_string());
-    let subjects = match typing.as_str() {
-        "validated" => {
-            let triples: Vec<Triple> = lines(triples).try_collect().await.map_err(refused)?;
-            validated(&shapes, triples).boxed_local()
-        }
-        "byClass" => by_class(shapes.schema(), lines(triples)).boxed_local(),
-        other => return Err(JsError::new(&format!("`{other}` is no typing"))),
-    };
+    let subjects = values(batches)
+        .and_then(|batch| async move { subjects(&batch) })
+        .map_ok(|subjects| stream::iter(subjects.into_iter().map(Ok)))
+        .try_flatten();
     let written = graphar_rdf::write(&store, &Path::from(""), &shapes, subjects, &options)
         .await
         .map_err(refused)?;
@@ -91,11 +83,9 @@ fn document(syntax: &str, text: &str) -> Result<Shapes, JsError> {
     shapes.map_err(|e| JsError::new(&e.to_string()))
 }
 
-/// The triples of an async iterator of N-Triples batches, one batch parsed at a time.
-fn lines(
-    iterator: AsyncIterator,
-) -> impl futures_util::Stream<Item = Result<Triple, Error>> + Unpin {
-    let batches = stream::try_unfold(iterator, |iterator| async move {
+/// The values of a JavaScript async iterator, one at a time.
+fn values(iterator: AsyncIterator) -> impl futures_util::Stream<Item = Result<JsValue, Error>> {
+    stream::try_unfold(iterator, |iterator| async move {
         let next = iterator.next().map_err(|e| Error::Syntax(message(&e)))?;
         let step = JsFuture::from(next)
             .await
@@ -105,16 +95,35 @@ fn lines(
             return Ok::<_, Error>(None);
         }
         let value = js_sys::Reflect::get(&step, &"value".into())
-            .ok()
-            .and_then(|v| v.as_string())
-            .ok_or_else(|| Error::Syntax("a batch is not a string".to_owned()))?;
-        let triples = NTriplesParser::new()
-            .for_slice(value.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Error::Syntax(e.to_string()))?;
-        Ok(Some((stream::iter(triples.into_iter().map(Ok)), iterator)))
-    });
-    Box::pin(batches.try_flatten())
+            .map_err(|_| Error::Syntax("a step has no value".to_owned()))?;
+        Ok(Some((value, iterator)))
+    })
+}
+
+/// The triples of N-Triples text.
+fn ntriples(text: &str) -> Result<Vec<Triple>, Error> {
+    NTriplesParser::new()
+        .for_slice(text.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Error::Syntax(e.to_string()))
+}
+
+/// The subjects of an assumed batch: an array of `[label, ntriples]` pairs.
+fn subjects(batch: &JsValue) -> Result<Vec<Subject>, Error> {
+    let malformed = || Error::Syntax("a batch is not an array of [label, ntriples]".to_owned());
+    let batch = batch.dyn_ref::<js_sys::Array>().ok_or_else(malformed)?;
+    batch
+        .iter()
+        .map(|pair| {
+            let pair = pair.dyn_into::<js_sys::Array>().map_err(|_| malformed())?;
+            let label = pair.get(0).as_string().ok_or_else(malformed)?;
+            let text = pair.get(1).as_string().ok_or_else(malformed)?;
+            Ok(Subject {
+                label,
+                triples: ntriples(&text)?,
+            })
+        })
+        .collect()
 }
 
 /// What a JavaScript error says.

@@ -21,8 +21,8 @@
 //! column. Anything else a shape says (`sh:or`, inverse and sequence paths, value ranges,
 //! patterns) types nothing and is not checked by placing: a shape here only decides where a triple
 //! goes, and [`crate::write()`] refuses a graph with a triple that has no place, which is the
-//! closed reading (`sh:closed`, ShEx `CLOSED`) of these shapes. Checking all of it is the
-//! validator's ([`crate::validated()`]).
+//! closed reading (`sh:closed`, ShEx `CLOSED`) of these shapes. Checking all of it is a validator's,
+//! which this crate does not run.
 //!
 //! **Order.** Types are in the order of their shapes' IRIs, and the columns and edge types of each
 //! in the order of their predicates' IRIs: a function of the shapes, whichever language and syntax
@@ -40,7 +40,6 @@ use std::collections::HashSet;
 
 use crate::SUBJECT;
 use crate::schema::{Cardinality, Column, EdgeType, Error, Object, Schema, VertexType};
-use crate::validate::Document;
 
 /// What a property of a shape points at, before the shapes are matched to types.
 #[derive(Clone, Debug)]
@@ -70,13 +69,11 @@ pub(crate) struct Property {
     pub min: u32,
 }
 
-/// A shape document: the [`Schema`] it describes, the shapes as rudof's validator runs them, which
-/// [`crate::validated()`] types a graph by, and the document as it was read, which
+/// A shape document: the [`Schema`] it describes, and the document as it was read, which
 /// [`crate::write()`] saves beside the graph.
 #[derive(Debug)]
 pub struct Shapes {
     schema: Schema,
-    pub(crate) document: Document,
     syntax: Syntax,
     text: String,
 }
@@ -128,22 +125,12 @@ impl Shapes {
     pub fn text(&self) -> &str {
         &self.text
     }
-
-    /// The shape of each vertex type, in the schema's order: every type of these shapes has one.
-    pub(crate) fn ids(&self) -> Vec<String> {
-        self.schema
-            .vertices
-            .iter()
-            .map(|v| v.shape.clone().expect("a type read from a shape"))
-            .collect()
-    }
 }
 
 /// The shapes of a document, read off it.
-pub(crate) fn read(shapes: &[Shape], document: Document, syntax: Syntax, text: &str) -> Shapes {
+pub(crate) fn read(shapes: &[Shape], syntax: Syntax, text: &str) -> Shapes {
     Shapes {
         schema: schema(shapes),
-        document,
         syntax,
         text: text.to_owned(),
     }

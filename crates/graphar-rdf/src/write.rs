@@ -1,6 +1,6 @@
 //! Triples and a schema to a GraphAr graph.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use arrow_array::builder::{
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as Arrow, Field};
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{Stream, StreamExt};
 use graphar_info::{AdjListType, GraphInfo};
 use graphar_parquet::{
     DST_INDEX_COL, Options as Writer, SRC_INDEX_COL, write_edge_vertex_count, write_edges,
@@ -70,92 +70,16 @@ type Place = (usize, u64);
 
 /// **One subject, typed**: its triples, every one with the same IRI subject, and the label of the
 /// vertex type it is a row of. The item [`write()`] streams. A type is a shape, and the label says
-/// which shape the subject validates against; there are two ways to know it, as a checked and an
-/// unchecked constructor:
-///
-/// - **assumed**: the producer states it and guarantees it by construction (a mapping that made
-///   the subject for that shape), and builds the `Subject` itself. Nothing is validated but what
-///   placing checks ([`write()`]);
-/// - **validated**: [`crate::validated()`] decides it with rudof's validator, for RDF whose origin
-///   says nothing of its shapes.
-///
-/// [`by_class()`] is neither: a shortcut that reads the label off `rdf:type`, sound only for
-/// shapes it describes.
+/// which shape the subject validates against: the producer states it and guarantees it by
+/// construction (a mapping that made the subject for that shape), and [`write()`] assumes it,
+/// validating nothing but what placing checks. Never the subject's `rdf:type`: that is a predicate
+/// like any other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
     /// The vertex type, by its label in the schema.
     pub label: String,
     /// The subject's triples.
     pub triples: Vec<Triple>,
-}
-
-/// **`triples` grouped by subject**: each subject's triples together, the subjects in IRI order,
-/// and a triple given twice given once. The stream [`by_class()`] takes, from triples held in
-/// memory in any order (a parsed file, a test); a blank-node subject comes last, and it is refused.
-pub fn grouped(
-    triples: impl IntoIterator<Item = Triple>,
-) -> impl Stream<Item = Result<Triple, Error>> + Unpin {
-    let mut by_subject: BTreeMap<(bool, String), Vec<Triple>> = BTreeMap::new();
-    for t in triples {
-        let key = match &t.subject {
-            NamedOrBlankNode::NamedNode(s) => (false, s.as_str().to_owned()),
-            NamedOrBlankNode::BlankNode(b) => (true, b.as_str().to_owned()),
-        };
-        by_subject.entry(key).or_default().push(t);
-    }
-    stream::iter(by_subject.into_values().flat_map(distinct).map(Ok))
-}
-
-/// **Subjects labelled by class**: each run of `triples` with one subject, labelled with the
-/// vertex type whose shape fixes the class of its `rdf:type` triple (the shape map
-/// `{FOCUS rdf:type c}@s`). Exactly one type must: a subject whose classes fix none, or more than
-/// one, is refused ([`Error::Typing`]). `triples` is grouped by subject ([`grouped()`]); a subject
-/// that runs twice is two [`Subject`]s, which [`write()`] refuses.
-///
-/// **A shortcut, not a typing.** A node's type is the shape it validates against, and its
-/// `rdf:type` is a predicate like any other; this reads the label off that predicate and validates
-/// nothing, so the graph [`write()`] then writes is only placed, under the assumed typing. It is
-/// sound when every shape fixes its class and says nothing beyond its columns, their datatypes
-/// and cardinalities, its references and that class — what placing checks — since then a subject
-/// that places validates. Where a shape says anything else (a value set, a range, a pattern,
-/// `sh:or`, a shape that fixes no class), or a node's class need not be its shape, the subjects are
-/// typed by [`crate::validated()`] instead. It streams, which validation does not.
-pub fn by_class<'a>(
-    schema: &'a Schema,
-    triples: impl Stream<Item = Result<Triple, Error>> + 'a,
-) -> impl Stream<Item = Result<Subject, Error>> + 'a {
-    let groups = Groups {
-        triples: Box::pin(triples),
-        next: None,
-    };
-    stream::try_unfold(groups, move |mut groups| async move {
-        let Some((subject, triples)) = groups.next().await? else {
-            return Ok(None);
-        };
-        let classes: HashSet<&str> = triples
-            .iter()
-            .filter(|t| t.predicate.as_str() == RDF_TYPE)
-            .filter_map(|t| match &t.object {
-                Term::NamedNode(c) => Some(c.as_str()),
-                _ => None,
-            })
-            .collect();
-        let types: Vec<&str> = schema
-            .vertices
-            .iter()
-            .filter(|v| v.class.as_deref().is_some_and(|c| classes.contains(c)))
-            .map(|v| v.label.as_str())
-            .collect();
-        let [label] = types[..] else {
-            return Err(Error::Typing {
-                subject,
-                types: types.into_iter().map(str::to_owned).collect(),
-                reasons: Vec::new(),
-            });
-        };
-        let label = label.to_owned();
-        Ok(Some((Subject { label, triples }, groups)))
-    })
 }
 
 /// **Writes the subjects of `subjects` as the GraphAr graph `shapes` describe**, under `root`:
@@ -192,9 +116,8 @@ pub fn by_class<'a>(
 /// [`crate::SHEXJ_FILE`] by its syntax, and `extra_info` names it under [`SHAPES_KEY`]: the labels of the types and properties are the
 /// shapes', and a reader finds them there.
 ///
-/// **`write` is the one writer, under either typing.** It takes each [`Subject`]'s label as given:
-/// assumed when the producer built it, validated when it comes from [`crate::validated()`]. Either
-/// way nothing is validated here but what placement checks, which is the structure of each shape:
+/// **The typing is assumed.** It takes each [`Subject`]'s label as the producer gives it, and
+/// nothing is validated here but what placement checks, which is the structure of each shape:
 /// only a graph that conforms to the closed reading of the schema is written, and every triple of
 /// it has one place:
 ///
@@ -274,7 +197,6 @@ pub async fn write(
             return Err(Error::Typing {
                 subject,
                 types: vec![label],
-                reasons: Vec::new(),
             });
         };
         sink.subject(subject, v, distinct(triples)).await?;
@@ -301,47 +223,10 @@ pub async fn write(
 
 /// A subject's triples once each, in the order of their N-Triples: the order a refusal names the
 /// first of.
-pub(crate) fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
+fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
     triples.sort_by_cached_key(ToString::to_string);
     triples.dedup();
     triples
-}
-
-/// The triples of a stream, a subject's at a time: each run of triples with one subject. Whether a
-/// subject runs twice is the writer's to check, against the subjects it already holds.
-struct Groups<S> {
-    triples: S,
-    /// The first triple of the next run, read to find the end of this one.
-    next: Option<Triple>,
-}
-
-impl<S: Stream<Item = Result<Triple, Error>> + Unpin> Groups<S> {
-    async fn next(&mut self) -> Result<Option<(String, Vec<Triple>)>, Error> {
-        let first = match self.next.take() {
-            Some(t) => t,
-            None => match self.triples.next().await {
-                Some(t) => t?,
-                None => return Ok(None),
-            },
-        };
-        let subject = match &first.subject {
-            NamedOrBlankNode::NamedNode(s) => s.as_str().to_owned(),
-            NamedOrBlankNode::BlankNode(_) => {
-                return Err(unplaced(&first, "its subject is a blank node"));
-            }
-        };
-        let mut run = vec![first];
-        while let Some(t) = self.triples.next().await {
-            let t = t?;
-            if matches!(&t.subject, NamedOrBlankNode::NamedNode(s) if s.as_str() == subject) {
-                run.push(t);
-            } else {
-                self.next = Some(t);
-                break;
-            }
-        }
-        Ok(Some((subject, distinct(run))))
-    }
 }
 
 /// An edge's destination: its row, or the triple naming a subject not yet seen.
@@ -804,7 +689,7 @@ fn value(column: &Column, object: &Term) -> Option<Value> {
     }
 }
 
-pub(crate) fn unplaced(t: &Triple, reason: &str) -> Error {
+fn unplaced(t: &Triple, reason: &str) -> Error {
     Error::Unplaced {
         triple: format!("{t} ."),
         reason: reason.to_owned(),

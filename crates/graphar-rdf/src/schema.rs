@@ -164,23 +164,15 @@ pub enum Error {
         /// How many it has and how many its type requires.
         reason: String,
     },
-    /// A subject typed with no vertex type of the schema, or with more than one: by
-    /// [`crate::validated()`], validating against none of the shapes or against more than one; by
-    /// [`crate::by_class()`], with classes that fix none or more than one; by its
-    /// [`crate::Subject`], with a label the schema does not have. The graph is not committed.
-    #[error("<{subject}> {}", typed(.types, .reasons))]
+    /// A subject typed with a label the schema does not have, by its [`crate::Subject`]. The graph
+    /// is not committed.
+    #[error("<{subject}> {}", typed(.types))]
     Typing {
         /// The subject.
         subject: String,
-        /// The types it was given: none, more than one, or one the schema does not have.
+        /// The types it was given.
         types: Vec<String>,
-        /// Under [`crate::validated()`], why it does not validate against each shape it is not of,
-        /// as the validator says; empty otherwise.
-        reasons: Vec<String>,
     },
-    /// The validator failed: what rudof says.
-    #[error("the validator: {0}")]
-    Validator(String),
     /// Writing or reading the GraphAr files.
     #[error(transparent)]
     Parquet(#[from] graphar_parquet::Error),
@@ -201,10 +193,9 @@ pub enum Error {
     Invalid(String),
 }
 
-fn typed(types: &[String], reasons: &[String]) -> String {
+fn typed(types: &[String]) -> String {
     match types {
-        [] if reasons.is_empty() => "has no type".to_owned(),
-        [] => format!("validates against no shape: {}", reasons.join("; ")),
+        [] => "has no type".to_owned(),
         [label] => format!("has the type `{label}`, which the schema does not have"),
         _ => format!("has more than one type: {}", types.join(", ")),
     }

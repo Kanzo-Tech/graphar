@@ -15,13 +15,8 @@
 //!   [`r2rml()`] make it a mapping in the AST of the `rml` crate (Kanzo-Tech/rml), which writes
 //!   both texts: graphar-rdf says what the tables mean, and how a mapping is written is `rml`'s.
 //!   R2RML needs the languages a column holds, which only the data has.
-//! - [`Subject`] is one subject's triples with its vertex type, the shape it validates against: a
-//!   **typing**. There are two, as a checked and an unchecked constructor. **Validated**:
-//!   [`validated()`] has rudof's validator decide each subject's shape, for RDF of unknown origin.
-//!   **Assumed**: the producer builds each [`Subject`] and guarantees its shape by construction (a
-//!   typed mapping that made the subject for that shape). [`by_class()`] labels subjects by their
-//!   `rdf:type`, a shortcut sound only for shapes that fix a class and constrain nothing placing
-//!   does not check; [`grouped()`] groups triples held in memory.
+//! - [`Subject`] is one subject's triples with its vertex type, the shape it validates against, as
+//!   its producer states it: the **typing**, which the writer assumes.
 //! - [`write()`] streams the subjects, places every triple by the schema and writes the graph,
 //!   each chunk one row group whose Parquet `Statistics` carry its distinct counts, then the two
 //!   mappings, then the shape document as it was read, then the information files.
@@ -40,13 +35,13 @@
 //! information files are written last, and only when every triple has its place. A graph the
 //! shapes describe only in part has no representation here.
 //!
-//! **Two typings, one writer.** A node's type is the shape it validates against, whatever its
-//! `rdf:type` says. Under the **validated** typing ([`validated()`]) that is decided, and every
-//! row validates against its shape, every constraint of it; the cost is the validator's, the graph
-//! held in memory and every subject decided before the first is written. Under the **assumed**
-//! typing the producer's word is taken, and [`write()`] checks what placing checks: the structure
-//! of the shape (its columns, their value types, minimum and maximum, its references and its
-//! class), as it streams. Both hand [`write()`] the same [`Subject`]s.
+//! **The typing is assumed.** A node's type is the shape it validates against, whatever its
+//! `rdf:type` says, which is a predicate like any other. A typing gives each subject one shape,
+//! and [`write()`] takes the producer's word for it, as an unchecked constructor does: the
+//! producers today are mapping languages, which made each subject for a shape and know which. It
+//! checks what placing checks, the structure of each shape (its columns, their value types, minimum
+//! and maximum, its references and its class), as it streams; it runs no validator. A validated
+//! typing, each subject's shape decided by a validator for RDF of unknown origin, is future work.
 //!
 //! **Streaming.** [`write()`] takes the subjects one at a time, and checks that none comes twice
 //! ([`Error::Ungrouped`]). Each subject's row is the next of its type, and a chunk is written as
@@ -65,15 +60,13 @@ mod read;
 mod schema;
 pub mod shapes;
 mod term;
-mod validate;
 mod write;
 
 pub use mapping::{MAPPING_BASE, mapping, r2rml, rml};
 pub use plan::{Expr, Map, Plan, Source, plan};
 pub use read::read;
 pub use schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Storage, VertexType};
-pub use validate::validated;
-pub use write::{Options, Subject, Written, by_class, grouped, write};
+pub use write::{Options, Subject, Written, write};
 
 /// `rdf:type`.
 pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
