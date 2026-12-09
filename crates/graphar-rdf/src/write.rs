@@ -1,6 +1,6 @@
 //! Triples and a schema to a GraphAr graph.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use arrow_array::builder::{
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as Arrow, Field};
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{Stream, StreamExt};
 use graphar_info::{AdjListType, GraphInfo};
 use graphar_parquet::{
     DST_INDEX_COL, Options as Writer, SRC_INDEX_COL, write_edge_vertex_count, write_edges,
@@ -27,8 +27,8 @@ use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_ty
 use crate::shapes::Shapes;
 use crate::term::{Value, parse};
 use crate::{
-    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, R2RML_FILE, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY,
-    SUBJECT, plan, r2rml, rml,
+    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY, SUBJECT, plan,
+    rml,
 };
 
 /// How [`write()`] writes.
@@ -69,10 +69,11 @@ pub struct Written {
 type Place = (usize, u64);
 
 /// **One subject, typed**: its triples, every one with the same IRI subject, and the label of the
-/// vertex type it is a row of. The item [`write()`] streams: whoever produces the triples says
-/// which type each subject has, because a shape is a type and only the producer knows which shape
-/// it produced a subject for (a mapping's triples map, a validator's shape map, a class).
-/// [`by_class()`] types subjects by their `rdf:type`.
+/// vertex type it is a row of. The item [`write()`] streams. A type is a shape, and the label says
+/// which shape the subject validates against: the producer states it and guarantees it by
+/// construction (a mapping that made the subject for that shape), and [`write()`] assumes it,
+/// validating nothing but what placing checks. Never the subject's `rdf:type`: that is a predicate
+/// like any other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
     /// The vertex type, by its label in the schema.
@@ -81,67 +82,8 @@ pub struct Subject {
     pub triples: Vec<Triple>,
 }
 
-/// **`triples` grouped by subject**: each subject's triples together, the subjects in IRI order,
-/// and a triple given twice given once. The stream [`by_class()`] takes, from triples held in
-/// memory in any order (a parsed file, a test); a blank-node subject comes last, and it is refused.
-pub fn grouped(
-    triples: impl IntoIterator<Item = Triple>,
-) -> impl Stream<Item = Result<Triple, Error>> + Unpin {
-    let mut by_subject: BTreeMap<(bool, String), Vec<Triple>> = BTreeMap::new();
-    for t in triples {
-        let key = match &t.subject {
-            NamedOrBlankNode::NamedNode(s) => (false, s.as_str().to_owned()),
-            NamedOrBlankNode::BlankNode(b) => (true, b.as_str().to_owned()),
-        };
-        by_subject.entry(key).or_default().push(t);
-    }
-    stream::iter(by_subject.into_values().flat_map(distinct).map(Ok))
-}
-
-/// **Subjects typed by class**: each run of `triples` with one subject, of the vertex type whose
-/// shape fixes the class of its `rdf:type` triple (`{FOCUS rdf:type c}@s`, a shape map). Exactly
-/// one type must: a subject whose classes fix none, or more than one, is refused
-/// ([`Error::Typing`]). `triples` is grouped by subject ([`grouped()`]); a subject that runs twice
-/// is two [`Subject`]s, which [`write()`] refuses.
-pub fn by_class<'a>(
-    schema: &'a Schema,
-    triples: impl Stream<Item = Result<Triple, Error>> + 'a,
-) -> impl Stream<Item = Result<Subject, Error>> + 'a {
-    let groups = Groups {
-        triples: Box::pin(triples),
-        next: None,
-    };
-    stream::try_unfold(groups, move |mut groups| async move {
-        let Some((subject, triples)) = groups.next().await? else {
-            return Ok(None);
-        };
-        let classes: HashSet<&str> = triples
-            .iter()
-            .filter(|t| t.predicate.as_str() == RDF_TYPE)
-            .filter_map(|t| match &t.object {
-                Term::NamedNode(c) => Some(c.as_str()),
-                _ => None,
-            })
-            .collect();
-        let types: Vec<&str> = schema
-            .vertices
-            .iter()
-            .filter(|v| v.class.as_deref().is_some_and(|c| classes.contains(c)))
-            .map(|v| v.label.as_str())
-            .collect();
-        let [label] = types[..] else {
-            return Err(Error::Typing {
-                subject,
-                types: types.into_iter().map(str::to_owned).collect(),
-            });
-        };
-        let label = label.to_owned();
-        Ok(Some((Subject { label, triples }, groups)))
-    })
-}
-
 /// **Writes the subjects of `subjects` as the GraphAr graph `shapes` describe**, under `root`:
-/// every vertex table, every edge table, `mapping.ttl` and `mapping.r2rml.ttl`, the shape
+/// every vertex table, every edge table, `mapping.ttl`, the shape
 /// document, and the information files last, so a reader that finds the graph document finds
 /// everything it names.
 ///
@@ -174,10 +116,10 @@ pub fn by_class<'a>(
 /// [`crate::SHEXJ_FILE`] by its syntax, and `extra_info` names it under [`SHAPES_KEY`]: the labels of the types and properties are the
 /// shapes', and a reader finds them there.
 ///
-/// **Nothing is validated but what placement checks.** The subjects are the producer's to type,
-/// and validating them against the shapes is a validator's (rudof's, over the written tables
-/// through `mapping.r2rml.ttl`). Only a graph that conforms to the closed reading of the schema is
-/// written, and every triple of it has one place:
+/// **The typing is assumed.** It takes each [`Subject`]'s label as the producer gives it, and
+/// nothing is validated here but what placement checks, which is the structure of each shape:
+/// only a graph that conforms to the closed reading of the schema is written, and every triple of
+/// it has one place:
 ///
 /// - every subject is an IRI, of the vertex type its [`Subject`] names, and it is a row of that
 ///   type;
@@ -185,7 +127,10 @@ pub fn by_class<'a>(
 ///   mapping writes it), a value of a column of that type (an IRI, a tagged string, or a literal
 ///   of the column's datatype that is a value the column holds), or an edge of an edge type from
 ///   it, whose object is a row of the destination;
-/// - a single-valued column has at most one value per subject.
+/// - a single-valued column has at most one value per subject;
+/// - every subject has what its shape requires: the `rdf:type` triple of the class it fixes, and
+///   at least the minimum of each column and edge type ([`crate::Column::min`],
+///   [`crate::EdgeType::min`]).
 ///
 /// A literal is stored as its value, and reads back in its canonical lexical form. A [`Subject`]
 /// with no triples has no IRI and writes nothing.
@@ -193,14 +138,15 @@ pub fn by_class<'a>(
 /// **A refused graph is not committed.** The information files are written last, and only once
 /// every triple is placed, so on any refusal there is no graph document, and no reader finds a
 /// graph. What had been written by then is left: the full chunks of each vertex type and the parts
-/// of the edges from them, without count files, mappings, shape document or information files.
+/// of the edges from them, without count files, mapping, shape document or information files.
 /// Nothing deletes them; a write to the same root overwrites them. Write into an empty root: one
 /// that holds a graph keeps its information files, which a refused write leaves naming chunks it
 /// has replaced.
 ///
 /// # Errors
 /// [`Error::Ungrouped`] for a subject that comes twice; [`Error::Typing`] for a subject whose label
-/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, a
+/// is no vertex type of the schema; [`Error::Missing`] for a subject with fewer values of a
+/// predicate than its shape requires; [`Error::Unplaced`] for the first triple with no place, a
 /// blank-node subject, or a triple whose subject is not its [`Subject`]'s; what the schema's own
 /// check refuses; what the source, the store or the writers refuse.
 pub async fn write(
@@ -255,16 +201,9 @@ pub async fn write(
         };
         sink.subject(subject, v, distinct(triples)).await?;
     }
-    let (vertices, edges, count, languages) = sink.finish().await?;
+    let (vertices, edges, count) = sink.finish().await?;
 
     put(store, root, MAPPING_FILE, text.into_bytes()).await?;
-    put(
-        store,
-        root,
-        R2RML_FILE,
-        ::rml::rdf::write_r2rml(&r2rml(&plan, &languages)?, Some(MAPPING_BASE))?.into_bytes(),
-    )
-    .await?;
     put(store, root, file, shapes.text().as_bytes().to_vec()).await?;
     write_info(store, root, &info).await?;
     Ok(Written {
@@ -281,43 +220,6 @@ fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
     triples.sort_by_cached_key(ToString::to_string);
     triples.dedup();
     triples
-}
-
-/// The triples of a stream, a subject's at a time: each run of triples with one subject. Whether a
-/// subject runs twice is the writer's to check, against the subjects it already holds.
-struct Groups<S> {
-    triples: S,
-    /// The first triple of the next run, read to find the end of this one.
-    next: Option<Triple>,
-}
-
-impl<S: Stream<Item = Result<Triple, Error>> + Unpin> Groups<S> {
-    async fn next(&mut self) -> Result<Option<(String, Vec<Triple>)>, Error> {
-        let first = match self.next.take() {
-            Some(t) => t,
-            None => match self.triples.next().await {
-                Some(t) => t?,
-                None => return Ok(None),
-            },
-        };
-        let subject = match &first.subject {
-            NamedOrBlankNode::NamedNode(s) => s.as_str().to_owned(),
-            NamedOrBlankNode::BlankNode(_) => {
-                return Err(unplaced(&first, "its subject is a blank node"));
-            }
-        };
-        let mut run = vec![first];
-        while let Some(t) = self.triples.next().await {
-            let t = t?;
-            if matches!(&t.subject, NamedOrBlankNode::NamedNode(s) if s.as_str() == subject) {
-                run.push(t);
-            } else {
-                self.next = Some(t);
-                break;
-            }
-        }
-        Ok(Some((subject, distinct(run))))
-    }
 }
 
 /// An edge's destination: its row, or the triple naming a subject not yet seen.
@@ -376,8 +278,6 @@ struct Sink<'a> {
     /// The forward references, by the IRI they wait for.
     waiting: HashMap<String, Vec<Waiting>>,
     arrivals: u64,
-    /// The languages of each language-tagged column, which R2RML writes a triples map apiece.
-    languages: BTreeMap<String, BTreeSet<String>>,
     triples: u64,
 }
 
@@ -422,7 +322,6 @@ impl<'a> Sink<'a> {
             destination: schema.edges.iter().map(|e| index(&e.destination)).collect(),
             waiting: HashMap::new(),
             arrivals: 0,
-            languages: BTreeMap::new(),
             triples: 0,
         }
     }
@@ -453,6 +352,8 @@ impl<'a> Sink<'a> {
         }
 
         let mut cells: Vec<Vec<Value>> = vec![Vec::new(); vertex.columns.len()];
+        let mut classed = false;
+        let mut out = vec![0u32; schema.edges.len()];
         for t in &ts {
             let p = t.predicate.as_str();
             if p == RDF_TYPE
@@ -461,6 +362,7 @@ impl<'a> Sink<'a> {
                     .as_deref()
                     .is_some_and(|c| matches!(&t.object, Term::NamedNode(o) if o.as_str() == c))
             {
+                classed = true;
                 continue;
             }
             if let Some(c) = vertex.columns.iter().position(|c| c.predicate == p) {
@@ -517,28 +419,74 @@ impl<'a> Sink<'a> {
                 part.ahead += 1;
             }
             part.pairs.push((row, target));
+            out[edge] += 1;
         }
+        self.required(&subject, v, classed, &cells, &out)?;
         self.triples += ts.len() as u64;
 
         let open = &mut self.open[v];
-        for (c, (column, mut cell)) in vertex.columns.iter().zip(cells).enumerate() {
+        for (c, mut cell) in cells.into_iter().enumerate() {
             cell.sort_by_key(crate::term::lexical_of);
-            if column.storage() == Storage::LangString {
-                let tags = cell.iter().filter_map(|value| match value {
-                    Value::Text(t) => t.split_once('@').map(|(tag, _)| tag.to_owned()),
-                    _ => None,
-                });
-                self.languages
-                    .entry(format!("{}/{}", vertex.label, column.name))
-                    .or_default()
-                    .extend(tags);
-            }
             open.cells[c].push(cell);
         }
         open.subjects.push(subject);
         open.count += 1;
         if open.count.is_multiple_of(self.chunk_size) {
             self.close(v).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses `subject`, a row of type `v`, if it has fewer values than its shape requires: the
+    /// class the shape fixes, the minimum of a column (its `cells`) or of an edge type from it
+    /// (`out`, its edges of each).
+    fn required(
+        &self,
+        subject: &str,
+        v: usize,
+        classed: bool,
+        cells: &[Vec<Value>],
+        out: &[u32],
+    ) -> Result<(), Error> {
+        let vertex = &self.schema.vertices[v];
+        let missing = |predicate: &str, reason: String| Error::Missing {
+            subject: subject.to_owned(),
+            predicate: predicate.to_owned(),
+            reason,
+        };
+        if let Some(class) = &vertex.class
+            && !classed
+        {
+            return Err(missing(
+                RDF_TYPE,
+                format!(
+                    "{} fixes the class <{class}>, and it has no such rdf:type",
+                    vertex.label
+                ),
+            ));
+        }
+        let fewer = |what: String, has: usize, min: u32| {
+            format!("{what} has {has} values, and its shape requires at least {min}")
+        };
+        for (column, cell) in vertex.columns.iter().zip(cells) {
+            if cell.len() < column.min as usize {
+                return Err(missing(
+                    &column.predicate,
+                    fewer(
+                        format!("{}.{}", vertex.label, column.name),
+                        cell.len(),
+                        column.min,
+                    ),
+                ));
+            }
+        }
+        for (e, edge) in self.schema.edges.iter().enumerate() {
+            if self.source[e] == v && out[e] < edge.min {
+                return Err(missing(
+                    &edge.predicate,
+                    fewer(edge.triple(), out[e] as usize, edge.min),
+                ));
+            }
         }
         Ok(())
     }
@@ -613,19 +561,9 @@ impl<'a> Sink<'a> {
 
     /// Refuses an edge to a subject that never arrived, then writes every open chunk, the parts
     /// from them, and the count files: the rows of each vertex type, the edges of each edge type,
-    /// the triples, and the languages of each tagged column.
+    /// and the triples.
     #[allow(clippy::type_complexity)]
-    async fn finish(
-        mut self,
-    ) -> Result<
-        (
-            Vec<(String, u64)>,
-            Vec<(String, u64)>,
-            u64,
-            BTreeMap<String, BTreeSet<String>>,
-        ),
-        Error,
-    > {
+    async fn finish(mut self) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>, u64), Error> {
         let schema = self.schema;
         if let Some(w) = self.waiting.values().flatten().min_by_key(|w| w.arrival) {
             let Target::Ahead(t) = &self.parts[w.edge][&w.part].pairs[w.slot].1 else {
@@ -657,7 +595,7 @@ impl<'a> Sink<'a> {
             .await?;
             edges.push((edge.triple(), self.edges[e]));
         }
-        Ok((vertices, edges, self.triples, self.languages))
+        Ok((vertices, edges, self.triples))
     }
 }
 

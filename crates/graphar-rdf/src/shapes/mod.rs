@@ -15,11 +15,14 @@
 //!   shape no IRI names), of language-tagged strings (`rdf:langString`, `sh:languageIn`), or of
 //!   literals of one datatype (`sh:datatype`).
 //!
-//! It is single-valued when its maximum is 1 and a set otherwise. A maximum of 0 forbids the
-//! predicate, and the document is refused: a property the shape forbids has no column. Anything else a shape says
-//! (`sh:or`, inverse and sequence paths, value ranges, patterns, minimums) types nothing: a shape
-//! here only decides where a triple goes, and [`crate::write()`] refuses a graph with a triple
-//! that has no place, which is the closed reading (`sh:closed`, ShEx `CLOSED`) of these shapes.
+//! It is single-valued when its maximum is 1 and a set otherwise, and its minimum (`sh:minCount`,
+//! ShEx `min`, 1 unless said) is the fewest values [`crate::write()`] places for a node. A maximum
+//! of 0 forbids the predicate, and the document is refused: a property the shape forbids has no
+//! column. Anything else a shape says (`sh:or`, inverse and sequence paths, value ranges,
+//! patterns) types nothing and is not checked by placing: a shape here only decides where a triple
+//! goes, and [`crate::write()`] refuses a graph with a triple that has no place, which is the
+//! closed reading (`sh:closed`, ShEx `CLOSED`) of these shapes. Checking all of it is a validator's,
+//! which this crate does not run.
 //!
 //! **Order.** Types are in the order of their shapes' IRIs, and the columns and edge types of each
 //! in the order of their predicates' IRIs: a function of the shapes, whichever language and syntax
@@ -53,7 +56,17 @@ pub(crate) struct Shape {
     pub id: String,
     /// The one `rdf:type` the shape fixes.
     pub class: Option<String>,
-    pub properties: Vec<(String, Target, Cardinality)>,
+    pub properties: Vec<Property>,
+}
+
+/// A property of a shape whose path is one IRI: its predicate, what its values are, how many one
+/// node has at most, and at least.
+#[derive(Clone, Debug)]
+pub(crate) struct Property {
+    pub predicate: String,
+    pub target: Target,
+    pub cardinality: Cardinality,
+    pub min: u32,
 }
 
 /// A shape document: the [`Schema`] it describes, and the document as it was read, which
@@ -139,8 +152,14 @@ fn schema(shapes: &[Shape]) -> Schema {
         let mut predicates = HashSet::new();
         let mut columns = Vec::new();
         let mut properties: Vec<_> = shape.properties.iter().collect();
-        properties.sort_by(|a, b| a.0.cmp(&b.0));
-        for (predicate, target, cardinality) in properties {
+        properties.sort_by(|a, b| a.predicate.cmp(&b.predicate));
+        for Property {
+            predicate,
+            target,
+            cardinality,
+            min,
+        } in properties
+        {
             if !predicates.insert(predicate.clone()) {
                 continue;
             }
@@ -154,12 +173,14 @@ fn schema(shapes: &[Shape]) -> Schema {
                     source: label_of[i].clone(),
                     destination: label_of[d].clone(),
                     predicate: predicate.clone(),
+                    min: *min,
                 }),
                 (None, Target::Column(object)) => columns.push(Column {
                     name: names.take(local(predicate)),
                     predicate: predicate.clone(),
                     object: object.clone(),
                     cardinality: *cardinality,
+                    min: *min,
                 }),
                 // A shape no IRI names is no type: its values are IRIs.
                 (None, Target::Shape(_)) => columns.push(Column {
@@ -167,6 +188,7 @@ fn schema(shapes: &[Shape]) -> Schema {
                     predicate: predicate.clone(),
                     object: Object::Iri,
                     cardinality: *cardinality,
+                    min: *min,
                 }),
             }
         }

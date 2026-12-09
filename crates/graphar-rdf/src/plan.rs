@@ -1,7 +1,7 @@
 //! The RDF reading of a [`Schema`] as a plan in the mapping algebra of Min Oo and Hartig ("An
 //! Algebraic Foundation for Knowledge Graph Construction", ESWC 2025; extended version
-//! arXiv:2503.10385). [`read()`](crate::read()) evaluates it, and `mapping.ttl` (RML-Core) and
-//! `mapping.r2rml.ttl` (R2RML) are two serializations of it, so the three cannot disagree.
+//! arXiv:2503.10385). [`read()`](crate::read()) evaluates it, and `mapping.ttl` (RML-Core) is its
+//! serialization, so the two cannot disagree.
 //!
 //! **A plan is in the algebra's normal form**: a union of branches, each
 //! `π{s,p,o}(ε_o(ε_p(ε_s(Source))))` — a source relation, the three term attributes the output
@@ -11,8 +11,7 @@
 //!
 //! **One extension function is not the algebra's.** It leaves language tags out (its footnote 3);
 //! [`Expr::LangLiteral`] is `toLangLiteral(value, lang)`, a language-tagged literal of two
-//! attributes, which RML-Core writes as `rml:languageMap` and R2RML, whose language is a constant,
-//! as one triples map per language the column holds.
+//! attributes, which RML-Core writes as `rml:languageMap`.
 //!
 //! **A source is a relation over the tables, named as SQL:2008 renders it.** Every identifier is
 //! delimited and every query standard SQL — `unnest` is the feature S091 — because three

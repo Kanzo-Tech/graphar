@@ -8,7 +8,7 @@ use shex_ast::{
     ValueSetValue,
 };
 
-use super::{Shape, Shapes, Syntax, Target};
+use super::{Property, Shape, Shapes, Syntax, Target};
 use crate::schema::{Cardinality, Error, Object};
 use crate::{RDF_LANG_STRING, RDF_TYPE};
 
@@ -121,7 +121,14 @@ fn shapes(shex: &ShEx) -> Result<Vec<Shape>, Error> {
                 } else {
                     Cardinality::Set
                 };
-                properties.push((predicate, target, cardinality));
+                // `min` defaults to 1 too.
+                let min = u32::try_from(min.unwrap_or(1)).unwrap_or(0);
+                properties.push(Property {
+                    predicate,
+                    target,
+                    cardinality,
+                    min,
+                });
             }
             Ok(Shape {
                 id,

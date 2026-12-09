@@ -9,7 +9,7 @@ use shacl::ast::{ASTComponent, ASTSchema, ASTShape};
 use shacl::rdf::ShaclParser;
 use shacl::types::{NodeKind, Value};
 
-use super::{Shape, Shapes, Syntax, Target};
+use super::{Property, Shape, Shapes, Syntax, Target};
 use crate::schema::{Cardinality, Error, Object};
 use crate::{RDF_LANG_STRING, RDF_TYPE};
 
@@ -69,7 +69,19 @@ fn shapes(schema: &ASTSchema) -> Result<Vec<Shape>, Error> {
                 } else {
                     Cardinality::Set
                 };
-                properties.push((pred.as_str().to_owned(), target, cardinality));
+                let min = components
+                    .iter()
+                    .find_map(|c| match c {
+                        ASTComponent::MinCount(n) => u32::try_from(*n).ok(),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                properties.push(Property {
+                    predicate: pred.as_str().to_owned(),
+                    target,
+                    cardinality,
+                    min,
+                });
             }
             Ok(Shape {
                 id: label(id),

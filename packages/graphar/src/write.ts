@@ -25,14 +25,26 @@ export type { InitInput };
 export type Put = (path: string, bytes: Uint8Array, options: { readonly signal: AbortSignal }) => Promise<void>;
 
 /**
- * An RDF graph to write: its shape document and its triples, **grouped by subject** — each
- * subject's triples together, in any order of subjects, as a Turtle document and a mapping engine
- * give them. A subject that comes back after another's triples is refused.
+ * One subject with the type its producer gives it: the label of a vertex type, which is a shape,
+ * and the subject's triples, every one with that subject.
+ */
+export interface Subject {
+  readonly label: string;
+  readonly triples: readonly Quad[];
+}
+
+/**
+ * An RDF graph to write: its shape document and its subjects, each with the label of its shape.
+ * A subject's type is the shape it validates against, never its `rdf:type`, which is a predicate
+ * like any other, and the writer assumes the label: the producer guarantees it by construction, as
+ * a mapping that made each subject for a shape does. Nothing is validated but what placing checks
+ * — columns, datatypes, minimum and maximum cardinality, references, the class a shape fixes. A
+ * subject that comes twice is refused.
  */
 export interface RdfSource {
   readonly rdf: {
     readonly shapes: Shapes;
-    readonly triples: AsyncIterable<Quad> | Iterable<Quad>;
+    readonly subjects: AsyncIterable<Subject> | Iterable<Subject>;
   };
 }
 
@@ -76,35 +88,45 @@ export function initWriter(wasm?: InitInput): Promise<unknown> {
   return booted;
 }
 
-/** Triples to N-Triples, a batch of lines at a time: what the module parses. */
-async function* lines(triples: AsyncIterable<Quad> | Iterable<Quad>, signal: AbortSignal | undefined): AsyncIterator<string> {
-  const BATCH = 4096;
+/** The triples of a batch: what the module parses. */
+const BATCH = 4096;
+
+/** Subjects to `[label, ntriples]` pairs, a batch of about {@link BATCH} triples at a time. */
+async function* labelled(
+  subjects: AsyncIterable<Subject> | Iterable<Subject>,
+  signal: AbortSignal | undefined,
+): AsyncIterator<(readonly [string, string])[]> {
   const writer = new Writer({ format: 'N-Triples' });
-  let batch: Quad[] = [];
-  for await (const q of triples) {
-    batch.push(q);
-    if (batch.length === BATCH) {
+  let batch: (readonly [string, string])[] = [];
+  let size = 0;
+  for await (const { label, triples } of subjects) {
+    batch.push([label, writer.quadsToString([...triples])]);
+    size += triples.length;
+    if (size >= BATCH) {
       signal?.throwIfAborted();
-      yield writer.quadsToString(batch);
+      yield batch;
       batch = [];
+      size = 0;
     }
   }
   signal?.throwIfAborted();
-  if (batch.length > 0) yield writer.quadsToString(batch);
+  if (batch.length > 0) yield batch;
 }
 
 /**
  * **Writes `source` as an Apache GraphAr graph** through `put`. For RDF, `graphar-rdf`'s writer:
  * a vertex type per shape and an edge type per property between shapes, each subject the type of
- * the shape that fixes its class, the mapping `mapping.ttl` (and `mapping.r2rml.ttl`) and the shape
- * document beside the tables, and the graph document last, naming both in `extra_info`, so
- * {@link attach} reads it back with {@link Graph.rdf}. It streams: a chunk is put as soon as it
- * fills, and what it holds is every subject's IRI, a chunk per type and one subject's triples.
+ * the shape its label names ({@link RdfSource}), the mapping `mapping.ttl` and the shape document
+ * beside the tables, and the graph document last,
+ * naming both in `extra_info`, so {@link attach} reads it back with {@link Graph.rdf}. A chunk is
+ * put as soon as it fills: it streams, holding every subject's IRI, a chunk per type and a batch
+ * of subjects.
  *
  * A graph that does not conform to the closed reading of its shapes is refused, naming the subject
- * or the triple, and its graph document is never put: what was put before is left, uncommitted.
+ * or the triple, and so is a subject without what its shape requires (a minimum, the class it
+ * fixes); its graph document is never put: what was put before is left, uncommitted.
  *
- * @throws {Error} the writer's refusal; a rejection of `put` or of the triples, as it came. An
+ * @throws {Error} the writer's refusal; a rejection of `put` or of the subjects, as it came. An
  *   abort rejects with the signal's reason.
  */
 export async function write(put: Put, source: RdfSource, options: WriteOptions = {}): Promise<Written> {
@@ -117,9 +139,9 @@ export async function write(put: Put, source: RdfSource, options: WriteOptions =
     signal?.throwIfAborted();
     return put(path, bytes, { signal: signal ?? quiet });
   };
-  const { shapes, triples } = source.rdf;
+  const { shapes, subjects } = source.rdf;
   try {
-    return (await writeRdf(putting, shapes.syntax, shapes.text, lines(triples, signal), name, chunkSize)) as Written;
+    return (await writeRdf(putting, shapes.syntax, shapes.text, labelled(subjects, signal), name, chunkSize)) as Written;
   } catch (cause) {
     signal?.throwIfAborted();
     throw cause;
