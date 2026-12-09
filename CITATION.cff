@@ -1,0 +1,35 @@
+# How to cite this software. GitHub shows it as "Cite this repository"; Zenodo reads
+# .zenodo.json instead. The DOI goes here once Zenodo has archived a release.
+cff-version: 1.2.0
+message: If you use this software, please cite it as below.
+type: software
+title: "graphar: Apache GraphAr in Rust, and RDF stored as GraphAr"
+authors:
+  - family-names: "Iglesias-Préstamo"
+    given-names: "Ángel"
+    affiliation: "Kanzo.tech; WESO Lab, University of Oviedo"
+    orcid: "https://orcid.org/0009-0004-0686-4341"
+  - family-names: "Sáez-Bravo"
+    given-names: "Francisco"
+    affiliation: "Kanzo.tech; WESO Lab, University of Oviedo"
+  - family-names: "López"
+    given-names: "Mélida"
+    affiliation: "Kanzo.tech"
+  - family-names: "Labra-Gayo"
+    given-names: "Jose-Emilio"
+    affiliation: "WESO Lab, University of Oviedo"
+    orcid: "https://orcid.org/0000-0001-8907-5348"
+repository-code: "https://github.com/Kanzo-Tech/graphar"
+abstract: "Rust crates for Apache GraphAr (information files and Parquet data files, building for WebAssembly), graphar-rdf, which stores an RDF graph typed by ShEx or SHACL shapes as a valid GraphAr graph with its RDF reading as an RML-Core mapping, and @kanzo-tech/graphar, which reads such a graph on a host's DuckDB."
+keywords:
+  - "Apache GraphAr"
+  - "RDF"
+  - "Parquet"
+  - "ShEx"
+  - "SHACL"
+  - "RML"
+  - "WebAssembly"
+  - "Rust"
+license: Apache-2.0
+version: "0.1.0-alpha.2"
+date-released: "2026-12-09"
