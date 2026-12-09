@@ -216,7 +216,9 @@ function triplesMaps(text: string): TriplesMap[] {
     const map = fields(m, at, [RDF_TYPE, `${RML}logicalSource`, `${RML}subjectMap`, `${RML}predicateObjectMap`, DCT_CONFORMS_TO]);
     if ((map.get(RDF_TYPE) ?? []).some((t) => t.value !== `${RML}TriplesMap`)) throw unsupported(`${at}: a type other than rml:TriplesMap`);
 
-    const source = fields(one(map, `${RML}logicalSource`, at), `${at} logical source`, [`${RML}source`, `${RML}referenceFormulation`, `${RML}iterator`]);
+    const source = fields(one(map, `${RML}logicalSource`, at), `${at} logical source`, [RDF_TYPE, `${RML}source`, `${RML}referenceFormulation`, `${RML}iterator`]);
+    // `rml` types the logical source; any other type is not one graphar-rdf writes.
+    if ((source.get(RDF_TYPE) ?? []).some((t) => t.value !== `${RML}LogicalSource`)) throw unsupported(`${at}: a logical source typed other than rml:LogicalSource`);
     const described = fields(one(source, `${RML}source`, at), `${at} source`, [RDF_TYPE]);
     if ((described.get(RDF_TYPE) ?? []).map((t) => t.value).join() !== `${RML}Source`) throw unsupported(`${at}: a source other than an anonymous rml:Source`);
     const formulation = iri(one(source, `${RML}referenceFormulation`, at), `${at} reference formulation`);

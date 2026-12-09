@@ -1,4 +1,6 @@
-//! A [`Plan`] serialized: as RML-Core, `mapping.ttl`, and as R2RML, `mapping.r2rml.ttl`.
+//! A [`Plan`] as a mapping: the AST of `rml` (Kanzo-Tech/rml, crates.io `rml-rs`), which writes it
+//! as RML-Core, `mapping.ttl`, and as R2RML, `mapping.r2rml.ttl`. graphar-rdf says what the tables
+//! mean; how a mapping is written is `rml`'s.
 //!
 //! **RML-Core** (W3C KG-Construct Community Group, Draft Report, 16 March 2026), with RML-IO for
 //! the logical sources: a triples map per [`Map`], over its table (`rml:SQL2008Table`) or its query
@@ -22,86 +24,86 @@
 //! `<#Person/nick>`, `<#Person_knows_Person>`, each name percent-encoded and `/` between them; an
 //! R2RML map of one language adds `/<tag>`.
 //!
+//! The names are relative to [`MAPPING_BASE`], which the text declares: a name nothing dereferences, so
+//! the mapping claims no location.
+//!
 //! **`rml:source` is an anonymous `rml:Source`.** The logical sources are table names a host binds
 //! to the chunks when it opens the graph; a source that named a file would claim what the host
 //! decides. R2RML has no source at all: its tables are the database's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
-use crate::XSD;
+use ::rml::ast::{
+    Annotation, Constant, Expression, Iterable, LanguageMap, LogicalSource, Mapping, Node,
+    ObjectMap, PredicateObjectMap, SubjectMap, TermMap, TermType, TriplesMap,
+};
+use oxrdf::NamedNode;
+
+use crate::DCT_CONFORMS_TO;
 use crate::plan::{Expr, Map, Plan, Source, plan, quoted};
 use crate::schema::{Error, Schema, plain};
 
-const RML: &str = "@prefix rml: <http://w3id.org/rml/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n@prefix dct: <http://purl.org/dc/terms/> .\n";
-const R2RML: &str = "@prefix rr: <http://www.w3.org/ns/r2rml#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n@prefix dct: <http://purl.org/dc/terms/> .\n";
+/// What the triples maps' names are relative to, declared by the text (`@base`): a name nothing
+/// dereferences (RFC 6761 `.invalid`), so `<#Person>` names the map and no location.
+pub const MAPPING_BASE: &str = "https://graphar.invalid/mapping.ttl";
 
-/// `mapping.ttl` for `schema`: the RML-Core serialization of its [`plan`].
+/// `mapping.ttl` for `schema`: the RML-Core text of its [`plan`].
 ///
 /// # Errors
-/// What [`Schema::check`] refuses.
+/// What [`Schema::check`] refuses, and what `rml` refuses to write.
 pub fn mapping(schema: &Schema) -> Result<String, Error> {
-    Ok(rml(&plan(schema)?))
+    Ok(::rml::rdf::write_turtle(
+        &rml(&plan(schema)?)?,
+        Some(MAPPING_BASE),
+    )?)
 }
 
-/// The RML-Core serialization of `plan`.
-#[must_use]
-pub fn rml(plan: &Plan) -> String {
-    let mut out = String::from(RML);
+/// `plan` as an RML-Core mapping.
+///
+/// # Errors
+/// A name or an IRI of the plan that is not one `rml` can hold.
+pub fn rml(plan: &Plan) -> Result<Mapping, Error> {
+    let mut mapping = Mapping::default();
     for m in &plan.maps {
         let source = match &m.source {
-            Source::Table { .. } => format!(
-                "[ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Table ; rml:iterator {} ]",
-                literal(&m.source.sql())
-            ),
-            _ => format!(
-                "[ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;\n      rml:iterator {} ]",
-                literal(&m.source.sql())
-            ),
+            Source::Table { .. } => Iterable::Sql2008Table(m.source.sql()),
+            _ => Iterable::Sql2008Query(m.source.sql()),
         };
-        let classes: String = m
-            .classes
-            .iter()
-            .map(|c| format!(" ; rml:class {}", iri(c)))
-            .collect();
-        let subject = format!("[ {}{classes} ]", term_map("rml", &m.subject, None));
-        let poms: Vec<String> = m
-            .objects
-            .iter()
-            .map(|(p, o)| {
-                format!(
-                    "[ rml:predicate {} ;\n      rml:objectMap [ {} ] ]",
-                    iri(p),
-                    term_map("rml", o, None)
-                )
-            })
-            .collect();
-        triples_map(
-            &mut out,
-            "rml:logicalSource",
-            &m.name,
-            &source,
-            &subject,
-            &poms,
-            m.shape.as_deref(),
-        );
+        mapping
+            .triples_maps
+            .push(triples_map(m, &m.name, source, None)?);
+        conforms(&mut mapping, m, &m.name)?;
     }
-    out
+    Ok(mapping)
 }
 
-/// The R2RML serialization of `plan`, given the languages each map with a language-tagged object
-/// holds, by map name; a map of none holds no triple and has no triples map.
-#[must_use]
-pub fn r2rml(plan: &Plan, languages: &BTreeMap<String, BTreeSet<String>>) -> String {
-    let mut out = String::from(R2RML);
+/// `plan` as an R2RML mapping, given the languages each map with a language-tagged object holds,
+/// by map name: R2RML's language is a constant, so such a map is one triples map per language,
+/// over its query filtered to it, named `<map>/<tag>`; a map of none holds no triple and has no
+/// triples map.
+///
+/// # Errors
+/// As [`rml()`].
+pub fn r2rml(
+    plan: &Plan,
+    languages: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<Mapping, Error> {
+    let mut mapping = Mapping::default();
     let none = BTreeSet::new();
     for m in &plan.maps {
         let tagged = m
             .objects
             .iter()
             .any(|(_, o)| matches!(o, Expr::LangLiteral { .. }));
+        let table = match &m.source {
+            Source::Table { .. } => Iterable::Sql2008Table(m.source.sql()),
+            _ => Iterable::Sql2008Query(m.source.sql()),
+        };
         if !tagged {
-            r2rml_map(&mut out, m, &m.name, &table(&m.source), None);
+            mapping
+                .triples_maps
+                .push(triples_map(m, &m.name, table, None)?);
+            conforms(&mut mapping, m, &m.name)?;
             continue;
         }
         for lang in languages.get(&m.name).unwrap_or(&none) {
@@ -110,155 +112,105 @@ pub fn r2rml(plan: &Plan, languages: &BTreeMap<String, BTreeSet<String>>) -> Str
                 m.source.sql(),
                 lang.replace('\'', "''")
             );
-            let source = format!(
-                "[ rr:sqlQuery {} ;\n      rr:sqlVersion rr:SQL2008 ]",
-                literal(&query)
-            );
-            r2rml_map(
-                &mut out,
+            let name = format!("{}/{lang}", m.name);
+            mapping.triples_maps.push(triples_map(
                 m,
-                &format!("{}/{lang}", m.name),
-                &source,
+                &name,
+                Iterable::Sql2008Query(query),
                 Some(lang),
-            );
+            )?);
+            conforms(&mut mapping, m, &name)?;
         }
     }
-    out
+    Ok(mapping)
 }
 
-/// A logical table of R2RML.
-fn table(source: &Source) -> String {
-    match source {
-        Source::Table { .. } => format!("[ rr:tableName {} ]", literal(&source.sql())),
-        _ => format!(
-            "[ rr:sqlQuery {} ;\n      rr:sqlVersion rr:SQL2008 ]",
-            literal(&source.sql())
-        ),
-    }
-}
-
-fn r2rml_map(out: &mut String, m: &Map, name: &str, source: &str, lang: Option<&str>) {
-    let classes: String = m
-        .classes
-        .iter()
-        .map(|c| format!(" ; rr:class {}", iri(c)))
-        .collect();
-    let subject = format!("[ {}{classes} ]", term_map("rr", &m.subject, None));
-    let poms: Vec<String> = m
+/// The triples map of `m` named `name`, over `iterable`; `lang`, R2RML's constant language of its
+/// tagged objects.
+fn triples_map(
+    m: &Map,
+    name: &str,
+    iterable: Iterable,
+    lang: Option<&str>,
+) -> Result<TriplesMap, Error> {
+    let classes = m.classes.iter().map(|c| iri(c)).collect::<Result<_, _>>()?;
+    let predicate_object_maps = m
         .objects
         .iter()
         .map(|(p, o)| {
-            format!(
-                "[ rr:predicate {} ;\n      rr:objectMap [ {} ] ]",
-                iri(p),
-                term_map("rr", o, lang)
-            )
+            Ok(PredicateObjectMap {
+                predicates: vec![TermMap::iri(iri(p)?)],
+                objects: vec![ObjectMap::Term(term_map(o, lang)?)],
+            })
         })
-        .collect();
-    triples_map(
-        out,
-        "rr:logicalTable",
-        name,
-        source,
-        &subject,
-        &poms,
-        m.shape.as_deref(),
-    );
-}
-
-/// A term map's body in vocabulary `ns` (`rml` or `rr`): `rml:reference`, `rr:column`.
-fn term_map(ns: &str, e: &Expr, lang: Option<&str>) -> String {
-    let at = if ns == "rml" { "reference" } else { "column" };
-    match e {
-        Expr::Iri(a) => format!(
-            "{ns}:{at} {} ; {ns}:termType {ns}:IRI",
-            literal(&reference(a))
-        ),
-        Expr::Literal {
-            attribute,
-            datatype: None,
-        } => format!("{ns}:{at} {}", literal(&reference(attribute))),
-        Expr::Literal {
-            attribute,
-            datatype: Some(dt),
-        } => format!(
-            "{ns}:{at} {} ; {ns}:datatype {}",
-            literal(&reference(attribute)),
-            iri(dt)
-        ),
-        Expr::LangLiteral { value, lang: tag } => match lang {
-            // R2RML: the language of this triples map, a constant.
-            Some(l) => format!(
-                "{ns}:{at} {} ; {ns}:language {}",
-                literal(&reference(value)),
-                literal(l)
-            ),
-            None => format!(
-                "{ns}:{at} {} ; {ns}:languageMap [ {ns}:{at} {} ]",
-                literal(&reference(value)),
-                literal(&reference(tag))
-            ),
+        .collect::<Result<_, Error>>()?;
+    Ok(TriplesMap {
+        id: Node::Iri(id(name)?),
+        base_iri: None,
+        logical_source: LogicalSource {
+            source: None,
+            iterable,
         },
-    }
+        subject_map: SubjectMap {
+            term: term_map(&m.subject, None)?,
+            classes,
+        },
+        predicate_object_maps,
+    })
 }
 
-/// A triples map: `logical` is `rml:logicalSource` or `rr:logicalTable`, and its prefix the
-/// vocabulary of the rest.
-fn triples_map(
-    out: &mut String,
-    logical: &str,
-    id: &str,
-    source: &str,
-    subject: &str,
-    poms: &[String],
-    shape: Option<&str>,
-) {
-    let ns = logical.split(':').next().expect("a prefixed name");
-    write!(
-        out,
-        "\n<#{}> a {ns}:TriplesMap ;\n  {logical} {source} ;\n  {ns}:subjectMap {subject}",
-        fragment(id)
-    )
-    .expect("a String");
-    if let Some(shape) = shape {
-        write!(out, " ;\n  dct:conformsTo {}", iri(shape)).expect("a String");
+/// `dct:conformsTo`, the shape of `m`, about its triples map `name`.
+fn conforms(mapping: &mut Mapping, m: &Map, name: &str) -> Result<(), Error> {
+    if let Some(shape) = &m.shape {
+        mapping.annotations.push(Annotation {
+            subject: id(name)?,
+            predicate: NamedNode::new_unchecked(DCT_CONFORMS_TO),
+            object: Constant::Iri(iri(shape)?),
+        });
     }
-    for pom in poms {
-        write!(out, " ;\n  {ns}:predicateObjectMap {pom}").expect("a String");
-    }
-    out.push_str(" .\n");
+    Ok(())
 }
 
-/// An IRI, `xsd:` where it is one.
-fn iri(text: &str) -> String {
-    match text.strip_prefix(XSD) {
-        Some(local) if plain(local) => format!("xsd:{local}"),
-        _ => format!("<{text}>"),
-    }
+/// A term map reading the plan's attributes; `lang`, R2RML's constant language.
+fn term_map(e: &Expr, lang: Option<&str>) -> Result<TermMap, Error> {
+    let reading = |attribute: &str| TermMap {
+        expression: Expression::Reference(reference(attribute)),
+        term_type: None,
+        datatype: None,
+        language: None,
+    };
+    Ok(match e {
+        Expr::Iri(a) => TermMap {
+            term_type: Some(TermType::Iri),
+            ..reading(a)
+        },
+        Expr::Literal {
+            attribute,
+            datatype,
+        } => TermMap {
+            datatype: datatype.as_deref().map(iri).transpose()?,
+            ..reading(attribute)
+        },
+        Expr::LangLiteral { value, lang: tag } => TermMap {
+            language: Some(match lang {
+                Some(l) => LanguageMap::Constant(l.to_owned()),
+                None => LanguageMap::Reference(reference(tag)),
+            }),
+            ..reading(value)
+        },
+    })
 }
 
-/// A Turtle string.
-fn literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+fn iri(text: &str) -> Result<NamedNode, Error> {
+    NamedNode::new(text).map_err(|_| Error::NotAnIri(text.to_owned()))
 }
 
-/// A triples map's name, a fragment of the document: the name with every character outside
-/// unreserved ones and `/` percent-encoded. A `/` separates the names of [`Map::name`], none of
-/// which holds one (a fragment may: RFC 3986 §3.5).
-fn fragment(name: &str) -> String {
-    let mut out = String::new();
+/// A triples map's IRI, a fragment of [`MAPPING_BASE`]: the name with every character outside unreserved
+/// ones and `/` percent-encoded. A `/` separates the names of [`Map::name`], none of which holds
+/// one (a fragment may: RFC 3986 §3.5).
+fn id(name: &str) -> Result<NamedNode, Error> {
+    use std::fmt::Write as _;
+    let mut out = format!("{MAPPING_BASE}#");
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
             out.push(char::from(b));
@@ -266,7 +218,7 @@ fn fragment(name: &str) -> String {
             write!(out, "%{b:02X}").expect("a String");
         }
     }
-    out
+    iri(&out)
 }
 
 /// An attribute as a reference: its name, delimited where it is not a plain identifier (RML-IO

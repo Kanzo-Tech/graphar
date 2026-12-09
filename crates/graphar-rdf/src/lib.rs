@@ -11,8 +11,10 @@
 //!   from its program's graph type), whose types have no shape.
 //! - [`plan()`] is the reading of a [`Schema`] in the algebra: a union of [`Map`]s, one per vertex
 //!   type, per edge type and per multi-valued or language-tagged column. It reads no data, so a
-//!   host can ask for it, or for [`mapping()`], its RML-Core, before writing. [`rml()`] and
-//!   [`r2rml()`] serialize it; R2RML needs the languages a column holds, which only the data has.
+//!   host can ask for it, or for [`mapping()`], its RML-Core text, before writing. [`rml()`] and
+//!   [`r2rml()`] make it a mapping in the AST of the `rml` crate (Kanzo-Tech/rml), which writes
+//!   both texts: graphar-rdf says what the tables mean, and how a mapping is written is `rml`'s.
+//!   R2RML needs the languages a column holds, which only the data has.
 //! - [`Subject`] is one subject's triples with its vertex type: the type travels in the stream,
 //!   because whoever produces the triples knows which shape it produced each subject for.
 //!   [`by_class()`] types a stream of triples grouped by subject by their `rdf:type`, and
@@ -58,7 +60,7 @@ pub mod shapes;
 mod term;
 mod write;
 
-pub use mapping::{mapping, r2rml, rml};
+pub use mapping::{MAPPING_BASE, mapping, r2rml, rml};
 pub use plan::{Expr, Map, Plan, Source, plan};
 pub use read::read;
 pub use schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Storage, VertexType};

@@ -1,69 +1,148 @@
-@prefix rml: <http://w3id.org/rml/> .
+@base <https://graphar.invalid/mapping.ttl> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix dct: <http://purl.org/dc/terms/> .
-
+@prefix rml: <http://w3id.org/rml/> .
 <#Organization> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Table ; rml:iterator "\"Organization\"" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ; rml:class <https://example.org/Organization> ] ;
-  dct:conformsTo <https://example.org/shapes/Organization> ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/founded> ;
-      rml:objectMap [ rml:reference "founded" ; rml:datatype xsd:int ] ] .
-
+	rml:logicalSource _:b0 ;
+	rml:subjectMap _:b2 ;
+	rml:predicateObjectMap _:b3 ;
+	<http://purl.org/dc/terms/conformsTo> <https://example.org/shapes/Organization> .
+_:b0 a rml:LogicalSource ;
+	rml:source _:b1 ;
+	rml:referenceFormulation rml:SQL2008Table ;
+	rml:iterator "\"Organization\"" .
+_:b1 a rml:Source .
+_:b2 rml:reference "subject" ;
+	rml:termType rml:IRI ;
+	rml:class <https://example.org/Organization> .
+_:b3 rml:predicate <https://example.org/founded> ;
+	rml:objectMap _:b4 .
+_:b4 rml:reference "founded" ;
+	rml:datatype xsd:int .
 <#Organization/name> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT \"subject\", (\"name\").\"value\" AS \"value\", (\"name\").\"lang\" AS \"lang\" FROM \"Organization\"" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://schema.org/name> ;
-      rml:objectMap [ rml:reference "value" ; rml:languageMap [ rml:reference "lang" ] ] ] .
-
+	rml:logicalSource _:b5 ;
+	rml:subjectMap _:b7 ;
+	rml:predicateObjectMap _:b8 .
+_:b5 a rml:LogicalSource ;
+	rml:source _:b6 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT \"subject\", (\"name\").\"value\" AS \"value\", (\"name\").\"lang\" AS \"lang\" FROM \"Organization\"" .
+_:b6 a rml:Source .
+_:b7 rml:reference "subject" ;
+	rml:termType rml:IRI .
+_:b8 rml:predicate <https://schema.org/name> ;
+	rml:objectMap _:b9 .
+_:b9 rml:reference "value" ;
+	rml:languageMap _:b10 .
+_:b10 rml:reference "lang" .
 <#Person> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Table ; rml:iterator "\"Person\"" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ; rml:class <https://example.org/Person> ] ;
-  dct:conformsTo <https://example.org/shapes/Person> ;
-  rml:predicateObjectMap [ rml:predicate <http://xmlns.com/foaf/0.1/name> ;
-      rml:objectMap [ rml:reference "name" ] ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/active> ;
-      rml:objectMap [ rml:reference "active" ; rml:datatype xsd:boolean ] ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/age> ;
-      rml:objectMap [ rml:reference "age" ; rml:datatype xsd:integer ] ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/born> ;
-      rml:objectMap [ rml:reference "born" ; rml:datatype xsd:date ] ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/homepage> ;
-      rml:objectMap [ rml:reference "homepage" ; rml:termType rml:IRI ] ] ;
-  rml:predicateObjectMap [ rml:predicate <https://schema.org/name> ;
-      rml:objectMap [ rml:reference "name_2" ] ] .
-
+	rml:logicalSource _:b11 ;
+	rml:subjectMap _:b13 ;
+	rml:predicateObjectMap _:b14 , _:b16 , _:b18 , _:b20 , _:b22 , _:b24 ;
+	<http://purl.org/dc/terms/conformsTo> <https://example.org/shapes/Person> .
+_:b11 a rml:LogicalSource ;
+	rml:source _:b12 ;
+	rml:referenceFormulation rml:SQL2008Table ;
+	rml:iterator "\"Person\"" .
+_:b12 a rml:Source .
+_:b13 rml:reference "subject" ;
+	rml:termType rml:IRI ;
+	rml:class <https://example.org/Person> .
+_:b14 rml:predicate <http://xmlns.com/foaf/0.1/name> ;
+	rml:objectMap _:b15 .
+_:b15 rml:reference "name" .
+_:b16 rml:predicate <https://example.org/active> ;
+	rml:objectMap _:b17 .
+_:b17 rml:reference "active" ;
+	rml:datatype xsd:boolean .
+_:b18 rml:predicate <https://example.org/age> ;
+	rml:objectMap _:b19 .
+_:b19 rml:reference "age" ;
+	rml:datatype xsd:integer .
+_:b20 rml:predicate <https://example.org/born> ;
+	rml:objectMap _:b21 .
+_:b21 rml:reference "born" ;
+	rml:datatype xsd:date .
+_:b22 rml:predicate <https://example.org/homepage> ;
+	rml:objectMap _:b23 .
+_:b23 rml:reference "homepage" ;
+	rml:termType rml:IRI .
+_:b24 rml:predicate <https://schema.org/name> ;
+	rml:objectMap _:b25 .
+_:b25 rml:reference "name_2" .
 <#Person/motto> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT \"subject\", (\"motto\").\"value\" AS \"value\", (\"motto\").\"lang\" AS \"lang\" FROM \"Person\"" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/motto> ;
-      rml:objectMap [ rml:reference "value" ; rml:languageMap [ rml:reference "lang" ] ] ] .
-
+	rml:logicalSource _:b26 ;
+	rml:subjectMap _:b28 ;
+	rml:predicateObjectMap _:b29 .
+_:b26 a rml:LogicalSource ;
+	rml:source _:b27 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT \"subject\", (\"motto\").\"value\" AS \"value\", (\"motto\").\"lang\" AS \"lang\" FROM \"Person\"" .
+_:b27 a rml:Source .
+_:b28 rml:reference "subject" ;
+	rml:termType rml:IRI .
+_:b29 rml:predicate <https://example.org/motto> ;
+	rml:objectMap _:b30 .
+_:b30 rml:reference "value" ;
+	rml:languageMap _:b31 .
+_:b31 rml:reference "lang" .
 <#Person/nick> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT t.\"subject\", (t.n).\"value\" AS \"value\", (t.n).\"lang\" AS \"lang\" FROM (SELECT \"subject\", unnest(\"nick\") AS n FROM \"Person\") AS t" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/nick> ;
-      rml:objectMap [ rml:reference "value" ; rml:languageMap [ rml:reference "lang" ] ] ] .
-
+	rml:logicalSource _:b32 ;
+	rml:subjectMap _:b34 ;
+	rml:predicateObjectMap _:b35 .
+_:b32 a rml:LogicalSource ;
+	rml:source _:b33 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT t.\"subject\", (t.n).\"value\" AS \"value\", (t.n).\"lang\" AS \"lang\" FROM (SELECT \"subject\", unnest(\"nick\") AS n FROM \"Person\") AS t" .
+_:b33 a rml:Source .
+_:b34 rml:reference "subject" ;
+	rml:termType rml:IRI .
+_:b35 rml:predicate <https://example.org/nick> ;
+	rml:objectMap _:b36 .
+_:b36 rml:reference "value" ;
+	rml:languageMap _:b37 .
+_:b37 rml:reference "lang" .
 <#Person/tag> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT \"subject\", unnest(\"tag\") AS \"value\" FROM \"Person\"" ] ;
-  rml:subjectMap [ rml:reference "subject" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/tag> ;
-      rml:objectMap [ rml:reference "value" ] ] .
-
+	rml:logicalSource _:b38 ;
+	rml:subjectMap _:b40 ;
+	rml:predicateObjectMap _:b41 .
+_:b38 a rml:LogicalSource ;
+	rml:source _:b39 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT \"subject\", unnest(\"tag\") AS \"value\" FROM \"Person\"" .
+_:b39 a rml:Source .
+_:b40 rml:reference "subject" ;
+	rml:termType rml:IRI .
+_:b41 rml:predicate <https://example.org/tag> ;
+	rml:objectMap _:b42 .
+_:b42 rml:reference "value" .
 <#Person_knows_Person> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_knows_Person\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Person\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" ] ;
-  rml:subjectMap [ rml:reference "source" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/knows> ;
-      rml:objectMap [ rml:reference "target" ; rml:termType rml:IRI ] ] .
-
+	rml:logicalSource _:b43 ;
+	rml:subjectMap _:b45 ;
+	rml:predicateObjectMap _:b46 .
+_:b43 a rml:LogicalSource ;
+	rml:source _:b44 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_knows_Person\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Person\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" .
+_:b44 a rml:Source .
+_:b45 rml:reference "source" ;
+	rml:termType rml:IRI .
+_:b46 rml:predicate <https://example.org/knows> ;
+	rml:objectMap _:b47 .
+_:b47 rml:reference "target" ;
+	rml:termType rml:IRI .
 <#Person_worksFor_Organization> a rml:TriplesMap ;
-  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Query ;
-      rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_worksFor_Organization\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Organization\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" ] ;
-  rml:subjectMap [ rml:reference "source" ; rml:termType rml:IRI ] ;
-  rml:predicateObjectMap [ rml:predicate <https://example.org/worksFor> ;
-      rml:objectMap [ rml:reference "target" ; rml:termType rml:IRI ] ] .
+	rml:logicalSource _:b48 ;
+	rml:subjectMap _:b50 ;
+	rml:predicateObjectMap _:b51 .
+_:b48 a rml:LogicalSource ;
+	rml:source _:b49 ;
+	rml:referenceFormulation rml:SQL2008Query ;
+	rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_worksFor_Organization\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Organization\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" .
+_:b49 a rml:Source .
+_:b50 rml:reference "source" ;
+	rml:termType rml:IRI .
+_:b51 rml:predicate <https://example.org/worksFor> ;
+	rml:objectMap _:b52 .
+_:b52 rml:reference "target" ;
+	rml:termType rml:IRI .

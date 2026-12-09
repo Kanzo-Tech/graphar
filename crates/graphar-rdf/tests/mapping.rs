@@ -156,7 +156,11 @@ fn a2_refuses_one_iri_for_two_things() {
 #[test]
 fn rml_and_r2rml_are_one_plan_and_r2rml_has_a_map_per_language() {
     let plan = graphar_rdf::plan(&schema()).expect("a plan");
-    assert_eq!(graphar_rdf::rml(&plan), mapping(&schema()).expect("RML"));
+    let rml = graphar_rdf::rml(&plan).expect("RML");
+    assert_eq!(
+        rml::rdf::write_turtle(&rml, Some(graphar_rdf::MAPPING_BASE)).expect("Turtle"),
+        mapping(&schema()).expect("RML")
+    );
     // The plan in the algebra: the tagged column is the one extension the algebra lacks.
     let algebra = plan.to_string();
     assert!(algebra.contains("toLangLiteral(value, lang)"), "{algebra}");
@@ -167,7 +171,11 @@ fn rml_and_r2rml_are_one_plan_and_r2rml_has_a_map_per_language() {
         ["en", "es"].map(String::from).into(),
     )]
     .into();
-    let r2rml = graphar_rdf::r2rml(&plan, &languages);
+    let r2rml = rml::rdf::write_r2rml(
+        &graphar_rdf::r2rml(&plan, &languages).expect("R2RML"),
+        Some(graphar_rdf::MAPPING_BASE),
+    )
+    .expect("R2RML is written");
     let triples: Vec<_> = TurtleParser::new()
         .with_base_iri("http://example.org/mapping.r2rml.ttl")
         .expect("a base")
@@ -206,7 +214,8 @@ fn a_triples_map_is_named_by_the_graphar_names_it_reads_and_says_its_shape() {
             other => panic!("{other}"),
         })
         .collect();
-    let base = "http://example.org/mapping.ttl#";
+    // The text declares its base, so the names are fragments of it wherever it is read.
+    let base = format!("{}#", graphar_rdf::MAPPING_BASE);
     assert_eq!(
         maps,
         [

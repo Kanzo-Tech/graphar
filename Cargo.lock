@@ -864,6 +864,7 @@ dependencies = [
  "oxttl",
  "parquet",
  "prefixmap",
+ "rml-rs",
  "rudof_iri",
  "rudof_rdf",
  "shacl",
@@ -2358,6 +2359,17 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rml-rs"
+version = "0.1.0"
+source = "git+https://github.com/Kanzo-Tech/rml?rev=2a4b310087c2e0747e1030ed0e466c91c188e5db#2a4b310087c2e0747e1030ed0e466c91c188e5db"
+dependencies = [
+ "getrandom 0.3.4",
+ "oxrdf",
+ "oxttl",
+ "thiserror",
 ]
 
 [[package]]

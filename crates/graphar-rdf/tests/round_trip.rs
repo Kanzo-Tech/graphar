@@ -457,19 +457,29 @@ fn the_shape_document_is_saved_as_it_was_read() {
         let graph = String::from_utf8(files["graph.graph.yml"].clone()).expect("UTF-8");
         assert!(graph.contains(file), "{graph}");
         // Each type's triples map says the shape its subjects conform to.
-        let mapping = String::from_utf8(files[graphar_rdf::MAPPING_FILE].clone()).expect("UTF-8");
+        let text = String::from_utf8(files[graphar_rdf::MAPPING_FILE].clone()).expect("UTF-8");
+        let mapping = rml::rdf::parse_turtle(&text, None).expect("RML-Core");
         for shape in ["Person", "Organization"] {
-            assert!(
-                mapping.contains(&format!(
-                    "<#{shape}> a rml:TriplesMap ;\n  rml:logicalSource [ rml:source [ a rml:Source ] ; rml:referenceFormulation rml:SQL2008Table ; rml:iterator \"\\\"{shape}\\\"\" ] ;"
-                )),
-                "{mapping}"
+            let map = oxrdf::NamedNode::new(format!("{}#{shape}", graphar_rdf::MAPPING_BASE))
+                .expect("an IRI");
+            let m = mapping
+                .triples_maps
+                .iter()
+                .find(|m| m.id == rml::ast::Node::Iri(map.clone()))
+                .unwrap_or_else(|| panic!("no <#{shape}> in {text}"));
+            assert_eq!(
+                m.logical_source.iterable,
+                rml::ast::Iterable::Sql2008Table(format!("\"{shape}\""))
             );
             assert!(
-                mapping.contains(&format!(
-                    "dct:conformsTo <https://example.org/shapes/{shape}>"
-                )),
-                "{mapping}"
+                mapping.annotations.contains(&rml::ast::Annotation {
+                    subject: map,
+                    predicate: oxrdf::NamedNode::new_unchecked(graphar_rdf::DCT_CONFORMS_TO),
+                    object: rml::ast::Constant::Iri(oxrdf::NamedNode::new_unchecked(format!(
+                        "https://example.org/shapes/{shape}"
+                    ))),
+                }),
+                "{text}"
             );
         }
     }
