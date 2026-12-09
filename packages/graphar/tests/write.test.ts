@@ -26,6 +26,7 @@ beforeAll(async () => {
 
 const term = (t: Term): string => {
   if (t.termType === 'NamedNode') return `<${t.value}>`;
+  if (t.termType === 'BlankNode') return `_:${t.value}`;
   if (t.termType === 'Literal') {
     const tail = t.language !== '' ? `@${t.language}` : t.datatype.value === `${XSD}string` ? '' : `^^<${t.datatype.value}>`;
     return `${JSON.stringify(t.value)}${tail}`;
@@ -111,5 +112,26 @@ describe('write refuses', () => {
     };
     const err = await write(put, { rdf: { shapes: await shacl(), triples: await people() } }, { chunkSize: 1 }).catch((x: unknown) => x);
     expect(String(err)).toContain('the store is full');
+  });
+});
+
+/** A blank-node shape (`sh:nodeKind sh:BlankNode`), the shapes and data of `round_trip.rs`. */
+describe('write and read back blank nodes', () => {
+  it('gives back a blank-node shape, its edges and a column of blank nodes as blank nodes', async () => {
+    const test = await readFile(resolvePath(import.meta.dirname, '../../../crates/graphar-rdf/tests/round_trip.rs'), 'utf8');
+    const constant = (name: string) => new RegExp(`${name}: &str = r#"([^]*?)"#;`).exec(test)![1]!;
+    const shapes: Shapes = { syntax: 'shacl', text: constant('BLANK_SHACL') };
+    const triples = new Parser().parse(constant('BLANK_DATA'));
+    const { dir, put } = await directory();
+    await write(put, { rdf: { shapes, triples } }, { chunkSize: 2 });
+
+    const e = await engine();
+    await using g = await attach(e, 'written_blank', (ps) => ps.map((p) => `${dir}/${p}`), { entry: 'graph.graph.yml' });
+    const back: string[] = [];
+    for await (const q of g.rdf!.triples()) back.push(line(q));
+    // The labels are kept, so the round trip is equality, not only isomorphism.
+    expect(back.sort()).toEqual(triples.map(line).sort());
+    expect(back.some((l) => l.startsWith('_:'))).toBe(true);
+    expect(g.rdf!.vertexTypes.find((v) => v.type === 'Address')!.properties[0]!.termType).toBe('BlankNode');
   });
 });
