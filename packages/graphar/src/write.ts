@@ -25,14 +25,32 @@ export type { InitInput };
 export type Put = (path: string, bytes: Uint8Array, options: { readonly signal: AbortSignal }) => Promise<void>;
 
 /**
- * An RDF graph to write: its shape document and its triples, **grouped by subject** — each
- * subject's triples together, in any order of subjects, as a Turtle document and a mapping engine
- * give them. A subject that comes back after another's triples is refused.
+ * How each subject gets its type, which is a shape: the one it validates against, never its
+ * `rdf:type`, which is a predicate like any other.
+ *
+ * - `validated`: rudof's validator (SHACL's or ShEx's, as the document is) decides it, each shape
+ *   read closed; a subject of no shape, or of two, is refused with the shapes it got. Every row then
+ *   validates against its shape, every constraint of it. The writer holds the whole graph to
+ *   decide it, and puts nothing before every subject is typed. For RDF that says nothing of its
+ *   shapes.
+ * - `byClass`: the shape that fixes the subject's `rdf:type` class, read off the triples and
+ *   validated no further than placing checks (columns, datatypes, cardinalities, references, the
+ *   class). A shortcut, not a typing: sound only when every shape fixes its class and says nothing
+ *   beyond what placing checks. It streams, and needs the triples grouped by subject.
+ */
+export type Typing = 'validated' | 'byClass';
+
+/**
+ * An RDF graph to write: its shape document, its triples, and how each subject is typed. Under
+ * `byClass` the triples come **grouped by subject** — each subject's triples together, in any
+ * order of subjects, as a Turtle document and a mapping engine give them — and a subject that comes
+ * back after another's triples is refused; under `validated`, in any order.
  */
 export interface RdfSource {
   readonly rdf: {
     readonly shapes: Shapes;
     readonly triples: AsyncIterable<Quad> | Iterable<Quad>;
+    readonly typing: Typing;
   };
 }
 
@@ -96,13 +114,15 @@ async function* lines(triples: AsyncIterable<Quad> | Iterable<Quad>, signal: Abo
 /**
  * **Writes `source` as an Apache GraphAr graph** through `put`. For RDF, `graphar-rdf`'s writer:
  * a vertex type per shape and an edge type per property between shapes, each subject the type of
- * the shape that fixes its class, the mapping `mapping.ttl` (and `mapping.r2rml.ttl`) and the shape
- * document beside the tables, and the graph document last, naming both in `extra_info`, so
- * {@link attach} reads it back with {@link Graph.rdf}. It streams: a chunk is put as soon as it
- * fills, and what it holds is every subject's IRI, a chunk per type and one subject's triples.
+ * its shape as `source.rdf.typing` decides it ({@link Typing}), the mapping `mapping.ttl` (and
+ * `mapping.r2rml.ttl`) and the shape document beside the tables, and the graph document last,
+ * naming both in `extra_info`, so {@link attach} reads it back with {@link Graph.rdf}. A chunk is
+ * put as soon as it fills; under `byClass` it streams, holding every subject's IRI, a chunk per type
+ * and one subject's triples, and under `validated` it holds the graph.
  *
  * A graph that does not conform to the closed reading of its shapes is refused, naming the subject
- * or the triple, and its graph document is never put: what was put before is left, uncommitted.
+ * or the triple, and so is a subject without what its shape requires (a minimum, the class it
+ * fixes); its graph document is never put: what was put before is left, uncommitted.
  *
  * @throws {Error} the writer's refusal; a rejection of `put` or of the triples, as it came. An
  *   abort rejects with the signal's reason.
@@ -117,9 +137,9 @@ export async function write(put: Put, source: RdfSource, options: WriteOptions =
     signal?.throwIfAborted();
     return put(path, bytes, { signal: signal ?? quiet });
   };
-  const { shapes, triples } = source.rdf;
+  const { shapes, triples, typing } = source.rdf;
   try {
-    return (await writeRdf(putting, shapes.syntax, shapes.text, lines(triples, signal), name, chunkSize)) as Written;
+    return (await writeRdf(putting, shapes.syntax, shapes.text, typing, lines(triples, signal), name, chunkSize)) as Written;
   } catch (cause) {
     signal?.throwIfAborted();
     throw cause;

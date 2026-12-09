@@ -1,15 +1,15 @@
 //! **`graphar-rdf`'s writer for JavaScript**: the module `@kanzo-tech/graphar/write` loads, and
-//! nothing else. It takes a shape document and the triples as N-Triples, a batch at a time,
-//! types each subject by the class its shape fixes ([`graphar_rdf::by_class`]), and writes the
-//! graph through the host's `put`, a file at a time, as each chunk fills: memory is what
-//! [`graphar_rdf::write`] says, not the graph.
+//! nothing else. It takes a shape document and the triples as N-Triples, a batch at a time, types
+//! each subject as the caller says — by validation ([`graphar_rdf::validated`]), holding the graph,
+//! or by the class its shape fixes ([`graphar_rdf::by_class`]), streaming — and writes the graph
+//! through the host's `put`, a file at a time, as each chunk fills.
 
 use std::fmt;
 
 use async_trait::async_trait;
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use graphar_rdf::shapes::{Shapes, shacl, shex};
-use graphar_rdf::{Error, Options, by_class};
+use graphar_rdf::{Error, Options, by_class, validated};
 use js_sys::{AsyncIterator, Function, Promise, Uint8Array};
 use object_store::path::Path;
 use object_store::{
@@ -28,20 +28,25 @@ use wasm_bindgen_futures::JsFuture;
 /// promise, called once per file with its path relative to the graph's root.
 ///
 /// - `syntax` and `shapes`: the shape document, `shacl` (Turtle), `shexc` or `shexj`.
-/// - `triples`: an async iterator of strings, each whole N-Triples lines, the triples grouped by
-///   subject (each subject's triples together).
+/// - `typing`: `validated`, each subject the one shape rudof validates it against, the whole graph
+///   held to decide it; or `byClass`, each subject the shape that fixes its `rdf:type`, a shortcut
+///   that validates nothing beyond placing and streams.
+/// - `triples`: an async iterator of strings, each whole N-Triples lines; under `byClass` the
+///   triples grouped by subject (each subject's triples together).
 /// - `name`: the graph's name, `<name>.graph.yml`; `chunk_size`: the rows of each chunk.
 ///
 /// Answers `{ vertices: [[type, count]…], edges: [[edge, count]…], triples }`.
 ///
 /// # Errors
-/// What [`graphar_rdf::write`] refuses, the shape document's refusal, a batch that is not
-/// N-Triples, and a rejected `put` or iterator, as an `Error` whose message says which.
+/// What [`graphar_rdf::write`] and the typing refuse, the shape document's refusal, an unknown
+/// `typing`, a batch that is not N-Triples, and a rejected `put` or iterator, as an `Error` whose
+/// message says which.
 #[wasm_bindgen(js_name = writeRdf)]
 pub async fn write_rdf(
     put: Function,
     syntax: String,
     shapes: String,
+    typing: String,
     triples: AsyncIterator,
     name: String,
     chunk_size: f64,
@@ -55,10 +60,18 @@ pub async fn write_rdf(
             .set_compression(Compression::SNAPPY)
             .build(),
     };
-    let subjects = by_class(shapes.schema(), lines(triples));
+    let refused = |e: Error| JsError::new(&e.to_string());
+    let subjects = match typing.as_str() {
+        "validated" => {
+            let triples: Vec<Triple> = lines(triples).try_collect().await.map_err(refused)?;
+            validated(&shapes, triples).boxed_local()
+        }
+        "byClass" => by_class(shapes.schema(), lines(triples)).boxed_local(),
+        other => return Err(JsError::new(&format!("`{other}` is no typing"))),
+    };
     let written = graphar_rdf::write(&store, &Path::from(""), &shapes, subjects, &options)
         .await
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(refused)?;
     let summary = serde_json::json!({
         "vertices": written.vertices,
         "edges": written.edges,

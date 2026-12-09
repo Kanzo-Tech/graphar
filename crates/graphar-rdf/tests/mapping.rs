@@ -13,6 +13,7 @@ fn column(name: &str, object: Object, cardinality: Cardinality) -> Column {
         predicate: format!("https://example.org/{name}"),
         object,
         cardinality,
+        min: 0,
     }
 }
 
@@ -51,6 +52,7 @@ fn schema() -> Schema {
             source: "Order".to_owned(),
             destination: "Customer".to_owned(),
             predicate: "https://example.org/placedBy".to_owned(),
+            min: 0,
         }],
     }
 }

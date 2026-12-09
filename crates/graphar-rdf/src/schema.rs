@@ -52,6 +52,9 @@ pub struct Column {
     pub object: Object,
     /// How many objects one subject has in it.
     pub cardinality: Cardinality,
+    /// The fewest objects one subject has in it: SHACL `sh:minCount`, ShEx `min`. Placing a
+    /// subject with fewer is refused ([`Error::Missing`]).
+    pub min: u32,
 }
 
 /// What the objects of a column are.
@@ -86,6 +89,8 @@ pub struct EdgeType {
     pub destination: String,
     /// The predicate.
     pub predicate: String,
+    /// The fewest edges of this type one source has, as [`Column::min`].
+    pub min: u32,
 }
 
 /// The column type of a column.
@@ -147,16 +152,35 @@ pub enum Error {
     /// triples [`crate::write()`] takes are grouped by subject, and it checks that they are.
     #[error("<{0}> reappears after its triples ended: the triples are not grouped by subject")]
     Ungrouped(String),
-    /// A subject typed with no vertex type of the schema: by [`crate::by_class()`], with none or
-    /// more than one; by its [`crate::Subject`], with a label the schema does not have. The graph
-    /// is not committed.
-    #[error("<{subject}> {}", typed(.types))]
+    /// A subject with fewer values of a predicate than its type requires ([`Column::min`],
+    /// [`EdgeType::min`], or the class its shape fixes): it does not conform to its shape, and the
+    /// graph is not committed.
+    #[error("<{subject}> does not conform: {reason}")]
+    Missing {
+        /// The subject.
+        subject: String,
+        /// The predicate it lacks values of.
+        predicate: String,
+        /// How many it has and how many its type requires.
+        reason: String,
+    },
+    /// A subject typed with no vertex type of the schema, or with more than one: by
+    /// [`crate::validated()`], validating against none of the shapes or against more than one; by
+    /// [`crate::by_class()`], with classes that fix none or more than one; by its
+    /// [`crate::Subject`], with a label the schema does not have. The graph is not committed.
+    #[error("<{subject}> {}", typed(.types, .reasons))]
     Typing {
         /// The subject.
         subject: String,
         /// The types it was given: none, more than one, or one the schema does not have.
         types: Vec<String>,
+        /// Under [`crate::validated()`], why it does not validate against each shape it is not of,
+        /// as the validator says; empty otherwise.
+        reasons: Vec<String>,
     },
+    /// The validator failed: what rudof says.
+    #[error("the validator: {0}")]
+    Validator(String),
     /// Writing or reading the GraphAr files.
     #[error(transparent)]
     Parquet(#[from] graphar_parquet::Error),
@@ -177,9 +201,10 @@ pub enum Error {
     Invalid(String),
 }
 
-fn typed(types: &[String]) -> String {
+fn typed(types: &[String], reasons: &[String]) -> String {
     match types {
-        [] => "has no type".to_owned(),
+        [] if reasons.is_empty() => "has no type".to_owned(),
+        [] => format!("validates against no shape: {}", reasons.join("; ")),
         [label] => format!("has the type `{label}`, which the schema does not have"),
         _ => format!("has more than one type: {}", types.join(", ")),
     }

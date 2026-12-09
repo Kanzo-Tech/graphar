@@ -4,11 +4,13 @@
 //! cargo run -p graphar-rdf --example write -- <shapes.ttl | shapes.shex | shapes.shex.json> <data.ttl | data.nt> <dir> [chunk_size]
 //! ```
 //!
-//! Each subject is typed by its class: the shape that fixes its `rdf:type`. A graph that does not
-//! conform to the shapes is refused, naming the subject or the triple and why.
+//! The data says nothing of its shapes, so each subject is typed by validation
+//! ([`graphar_rdf::validated`]): the one shape rudof validates it against. A subject of no shape or
+//! of two is refused with the shapes it got, and a graph that does not place, naming the triple and
+//! why.
 
 use futures::executor::block_on;
-use graphar_rdf::{Options, by_class, grouped, shapes, write};
+use graphar_rdf::{Options, shapes, validated, write};
 use object_store::{local::LocalFileSystem, path::Path};
 use oxttl::{NTriplesParser, TurtleParser};
 
@@ -46,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &store,
         &Path::from(""),
         &shapes,
-        by_class(shapes.schema(), grouped(triples)),
+        validated(&shapes, triples),
         &options,
     ))?;
     println!(

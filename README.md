@@ -10,7 +10,7 @@ builds for `wasm32-unknown-unknown`.
 | [`graphar-info`](crates/graphar-info) | The information files: `GraphInfo`, `VertexInfo`, `EdgeInfo` and their parts, loaded from and dumped to YAML, and validated. No IO of its own |
 | [`graphar-parquet`](crates/graphar-parquet) | The data files in Parquet: vertex chunks, adjacency lists, offsets, edge properties and the count files, written and read through any [`object_store`](https://docs.rs/object_store), each chunk one row group whose Parquet `Statistics` carry its distinct counts. No runtime: its wasm32 build reaches no `tokio` |
 | [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) and R2RML (`mapping.r2rml.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written; `read` gives back the triples written, up to canonical lexical form |
-| [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, a vertex, the edges of a type, the edges at a vertex, search, common values, and patterns across types as SQL (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. A graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes) is also read as RDF, `graph.rdf`: each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which `triples(pattern)` runs. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, triples } })`, an RDF graph written through `graphar-rdf`'s streaming writer built for wasm32 (`bindings/graphar-rdf`), every file through the host's `put`; the only entry that loads WebAssembly |
+| [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, a vertex, the edges of a type, the edges at a vertex, search, common values, and patterns across types as SQL (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. A graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes) is also read as RDF, `graph.rdf`: each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which `triples(pattern)` runs. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, triples, typing } })`, an RDF graph typed by validation or by class and written through `graphar-rdf`'s writer built for wasm32 (`bindings/graphar-rdf`), every file through the host's `put`; the only entry that loads WebAssembly |
 
 They are tested against every information file and the Parquet data of
 [incubator-graphar-testing](https://github.com/apache/incubator-graphar-testing), and
@@ -61,17 +61,31 @@ and reads, has no such column.
 
 `graphar-rdf` writes an RDF graph that conforms to the closed reading of its shapes (`sh:closed`,
 ShEx `CLOSED`): every subject an IRI of exactly one shape, and every triple a value of one of that
-shape's properties or an edge to a node of the shape it names, with `sh:maxCount 1` respected. A
-node's type is a shape, not its `rdf:type`, which is a predicate like any other; a shape that fixes
-it to one class has it written as the triples map's `rml:class`. The type travels with the subject:
-`write` takes a stream of `Subject`s, each a subject's triples and the label of its type, because
-whoever produces the triples (a mapping's triples map, a validator's shape map) knows which shape it
-produced each subject for; `by_class` types subjects by the class their shape fixes. Nothing is
-validated here but what placing every triple checks; validating the graph against its shapes is a
-validator's (rudof's, over the tables through `mapping.r2rml.ttl`). Any other graph is refused,
-with the subject and the types it was given, or the first triple that has no place and why, and is
-not committed: the information files are written last, and only once every triple has
-its place. A literal is stored as its value, so `"031"^^xsd:integer` reads
+shape's properties or an edge to a node of the shape it names, with each property's minimum and
+maximum respected. A node's type is the shape it validates against, not its `rdf:type`, which is a
+predicate like any other; a shape that fixes it to one class has it written as the triples map's
+`rml:class`. A typing gives each subject one shape, and there are two ways to have one, as a checked
+and an unchecked constructor:
+
+- **validated**, `validated(shapes, triples)`: rudof's validator (ShEx's `shex_validation`, or
+  `shacl`'s, as the document is) validates every subject against every shape, each read closed, and
+  types it by the one it validates against; a subject of no shape or of two is refused with the
+  shapes it got and why. It guarantees every row validates against its shape, every constraint of
+  it, and it costs the validator's price: the whole graph in memory, every subject decided before
+  the first is written (4096 focus nodes per SHACL engine and per ShEx shape map). For RDF whose
+  origin says nothing of its shapes; the `write` example types this way.
+- **assumed**: the producer builds each `Subject`, a subject's triples and the label of its type,
+  and guarantees the shape by construction (a typed mapping that made the subject for it). Nothing
+  is validated but what placing checks — columns, datatypes, cardinalities (a minimum as well as a
+  maximum), references, the class — and it streams.
+
+Both give the stream of `Subject`s that `write` takes, so `write` is the one writer.
+`by_class` is not a third typing but a shortcut for the assumed one: it labels each subject with the
+shape that fixes its `rdf:type` class, which is sound only when every shape fixes its class and says
+nothing beyond what placing checks; otherwise type by validation. Any other graph is refused, with
+the subject and the types it was given, the subject and the predicate it lacks, or the first triple
+that has no place and why, and is not committed: the information files are written last, and only
+once every triple has its place. A literal is stored as its value, so `"031"^^xsd:integer` reads
 back as `"31"^^xsd:integer`. The reading is one plan in the mapping algebra of Min Oo and Hartig
 (ESWC 2025), which `read` evaluates and which is written twice: as RML-Core, with the language of a
 tagged string read per row, and as R2RML, whose language is a constant, with a triples map per
@@ -84,8 +98,8 @@ is explained rather than hidden there: booleans read from PostgreSQL as `t`/`f`.
 its source, writing its triples.
 
 `write` takes the subjects one at a time, in any order, and refuses a subject that comes twice;
-`by_class` reads triples grouped by subject (each subject's triples together), and `grouped`
-groups triples held in memory, subjects in IRI order. It streams: each subject's
+`by_class` reads triples grouped by subject (each subject's triples together), `grouped`
+groups triples held in memory, subjects in IRI order, and `validated` gives its subjects in IRI order. It streams: each subject's
 row is the next of its type, and a chunk is written as soon as it fills, through `graphar-parquet`'s
 `write_vertices` and `write_edges` a chunk and a part at a time. It holds what GraphAr's layout
 forces: every subject's IRI with its type and row (an adjacency list holds the destination's row,
@@ -126,9 +140,10 @@ back `people.ttl`'s triples up to canonical lexical form: `conformance/rdf` hold
 the example writes from it, and CI checks they are exactly what the writer writes today.
 
 `@kanzo-tech/graphar/write` is the other direction, in JavaScript: `write(put, { rdf: { shapes,
-triples } }, options)` hands the triples (RDF/JS quads, grouped by subject) to `graphar-rdf`'s
-writer built for wasm32 as N-Triples, a batch at a time; it types each subject by the class its
-shape fixes (`by_class`) and streams, putting each file through the host's `put` as it is finished
+triples, typing } }, options)` hands the triples (RDF/JS quads) to `graphar-rdf`'s
+writer built for wasm32 as N-Triples, a batch at a time; `typing` is `validated` (rudof's
+validator, the graph held in the module's memory, any order of triples) or `byClass` (the shortcut,
+triples grouped by subject), and it puts each file through the host's `put` as it is finished
 and the graph document last. A host in a browser puts into its storage, and Node into a directory;
 `attach` reads the result back with `graph.rdf`. The chunks are Snappy, the codec that builds for
 wasm32 without a C compiler. Nothing in the package but `/write` loads WebAssembly, so `attach`

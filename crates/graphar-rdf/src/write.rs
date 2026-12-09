@@ -69,10 +69,18 @@ pub struct Written {
 type Place = (usize, u64);
 
 /// **One subject, typed**: its triples, every one with the same IRI subject, and the label of the
-/// vertex type it is a row of. The item [`write()`] streams: whoever produces the triples says
-/// which type each subject has, because a shape is a type and only the producer knows which shape
-/// it produced a subject for (a mapping's triples map, a validator's shape map, a class).
-/// [`by_class()`] types subjects by their `rdf:type`.
+/// vertex type it is a row of. The item [`write()`] streams. A type is a shape, and the label says
+/// which shape the subject validates against; there are two ways to know it, as a checked and an
+/// unchecked constructor:
+///
+/// - **assumed**: the producer states it and guarantees it by construction (a mapping that made
+///   the subject for that shape), and builds the `Subject` itself. Nothing is validated but what
+///   placing checks ([`write()`]);
+/// - **validated**: [`crate::validated()`] decides it with rudof's validator, for RDF whose origin
+///   says nothing of its shapes.
+///
+/// [`by_class()`] is neither: a shortcut that reads the label off `rdf:type`, sound only for
+/// shapes it describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subject {
     /// The vertex type, by its label in the schema.
@@ -98,11 +106,20 @@ pub fn grouped(
     stream::iter(by_subject.into_values().flat_map(distinct).map(Ok))
 }
 
-/// **Subjects typed by class**: each run of `triples` with one subject, of the vertex type whose
-/// shape fixes the class of its `rdf:type` triple (`{FOCUS rdf:type c}@s`, a shape map). Exactly
-/// one type must: a subject whose classes fix none, or more than one, is refused
-/// ([`Error::Typing`]). `triples` is grouped by subject ([`grouped()`]); a subject that runs twice
-/// is two [`Subject`]s, which [`write()`] refuses.
+/// **Subjects labelled by class**: each run of `triples` with one subject, labelled with the
+/// vertex type whose shape fixes the class of its `rdf:type` triple (the shape map
+/// `{FOCUS rdf:type c}@s`). Exactly one type must: a subject whose classes fix none, or more than
+/// one, is refused ([`Error::Typing`]). `triples` is grouped by subject ([`grouped()`]); a subject
+/// that runs twice is two [`Subject`]s, which [`write()`] refuses.
+///
+/// **A shortcut, not a typing.** A node's type is the shape it validates against, and its
+/// `rdf:type` is a predicate like any other; this reads the label off that predicate and validates
+/// nothing, so the graph [`write()`] then writes is only placed, under the assumed typing. It is
+/// sound when every shape fixes its class and says nothing beyond its columns, their datatypes
+/// and cardinalities, its references and that class — what placing checks — since then a subject
+/// that places validates. Where a shape says anything else (a value set, a range, a pattern,
+/// `sh:or`, a shape that fixes no class), or a node's class need not be its shape, the subjects are
+/// typed by [`crate::validated()`] instead. It streams, which validation does not.
 pub fn by_class<'a>(
     schema: &'a Schema,
     triples: impl Stream<Item = Result<Triple, Error>> + 'a,
@@ -133,6 +150,7 @@ pub fn by_class<'a>(
             return Err(Error::Typing {
                 subject,
                 types: types.into_iter().map(str::to_owned).collect(),
+                reasons: Vec::new(),
             });
         };
         let label = label.to_owned();
@@ -174,10 +192,11 @@ pub fn by_class<'a>(
 /// [`crate::SHEXJ_FILE`] by its syntax, and `extra_info` names it under [`SHAPES_KEY`]: the labels of the types and properties are the
 /// shapes', and a reader finds them there.
 ///
-/// **Nothing is validated but what placement checks.** The subjects are the producer's to type,
-/// and validating them against the shapes is a validator's (rudof's, over the written tables
-/// through `mapping.r2rml.ttl`). Only a graph that conforms to the closed reading of the schema is
-/// written, and every triple of it has one place:
+/// **`write` is the one writer, under either typing.** It takes each [`Subject`]'s label as given:
+/// assumed when the producer built it, validated when it comes from [`crate::validated()`]. Either
+/// way nothing is validated here but what placement checks, which is the structure of each shape:
+/// only a graph that conforms to the closed reading of the schema is written, and every triple of
+/// it has one place:
 ///
 /// - every subject is an IRI, of the vertex type its [`Subject`] names, and it is a row of that
 ///   type;
@@ -185,7 +204,10 @@ pub fn by_class<'a>(
 ///   mapping writes it), a value of a column of that type (an IRI, a tagged string, or a literal
 ///   of the column's datatype that is a value the column holds), or an edge of an edge type from
 ///   it, whose object is a row of the destination;
-/// - a single-valued column has at most one value per subject.
+/// - a single-valued column has at most one value per subject;
+/// - every subject has what its shape requires: the `rdf:type` triple of the class it fixes, and
+///   at least the minimum of each column and edge type ([`crate::Column::min`],
+///   [`crate::EdgeType::min`]).
 ///
 /// A literal is stored as its value, and reads back in its canonical lexical form. A [`Subject`]
 /// with no triples has no IRI and writes nothing.
@@ -200,7 +222,8 @@ pub fn by_class<'a>(
 ///
 /// # Errors
 /// [`Error::Ungrouped`] for a subject that comes twice; [`Error::Typing`] for a subject whose label
-/// is no vertex type of the schema; [`Error::Unplaced`] for the first triple with no place, a
+/// is no vertex type of the schema; [`Error::Missing`] for a subject with fewer values of a
+/// predicate than its shape requires; [`Error::Unplaced`] for the first triple with no place, a
 /// blank-node subject, or a triple whose subject is not its [`Subject`]'s; what the schema's own
 /// check refuses; what the source, the store or the writers refuse.
 pub async fn write(
@@ -251,6 +274,7 @@ pub async fn write(
             return Err(Error::Typing {
                 subject,
                 types: vec![label],
+                reasons: Vec::new(),
             });
         };
         sink.subject(subject, v, distinct(triples)).await?;
@@ -277,7 +301,7 @@ pub async fn write(
 
 /// A subject's triples once each, in the order of their N-Triples: the order a refusal names the
 /// first of.
-fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
+pub(crate) fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
     triples.sort_by_cached_key(ToString::to_string);
     triples.dedup();
     triples
@@ -453,6 +477,8 @@ impl<'a> Sink<'a> {
         }
 
         let mut cells: Vec<Vec<Value>> = vec![Vec::new(); vertex.columns.len()];
+        let mut classed = false;
+        let mut out = vec![0u32; schema.edges.len()];
         for t in &ts {
             let p = t.predicate.as_str();
             if p == RDF_TYPE
@@ -461,6 +487,7 @@ impl<'a> Sink<'a> {
                     .as_deref()
                     .is_some_and(|c| matches!(&t.object, Term::NamedNode(o) if o.as_str() == c))
             {
+                classed = true;
                 continue;
             }
             if let Some(c) = vertex.columns.iter().position(|c| c.predicate == p) {
@@ -517,7 +544,9 @@ impl<'a> Sink<'a> {
                 part.ahead += 1;
             }
             part.pairs.push((row, target));
+            out[edge] += 1;
         }
+        self.required(&subject, v, classed, &cells, &out)?;
         self.triples += ts.len() as u64;
 
         let open = &mut self.open[v];
@@ -539,6 +568,60 @@ impl<'a> Sink<'a> {
         open.count += 1;
         if open.count.is_multiple_of(self.chunk_size) {
             self.close(v).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses `subject`, a row of type `v`, if it has fewer values than its shape requires: the
+    /// class the shape fixes, the minimum of a column (its `cells`) or of an edge type from it
+    /// (`out`, its edges of each).
+    fn required(
+        &self,
+        subject: &str,
+        v: usize,
+        classed: bool,
+        cells: &[Vec<Value>],
+        out: &[u32],
+    ) -> Result<(), Error> {
+        let vertex = &self.schema.vertices[v];
+        let missing = |predicate: &str, reason: String| Error::Missing {
+            subject: subject.to_owned(),
+            predicate: predicate.to_owned(),
+            reason,
+        };
+        if let Some(class) = &vertex.class
+            && !classed
+        {
+            return Err(missing(
+                RDF_TYPE,
+                format!(
+                    "{} fixes the class <{class}>, and it has no such rdf:type",
+                    vertex.label
+                ),
+            ));
+        }
+        let fewer = |what: String, has: usize, min: u32| {
+            format!("{what} has {has} values, and its shape requires at least {min}")
+        };
+        for (column, cell) in vertex.columns.iter().zip(cells) {
+            if cell.len() < column.min as usize {
+                return Err(missing(
+                    &column.predicate,
+                    fewer(
+                        format!("{}.{}", vertex.label, column.name),
+                        cell.len(),
+                        column.min,
+                    ),
+                ));
+            }
+        }
+        for (e, edge) in self.schema.edges.iter().enumerate() {
+            if self.source[e] == v && out[e] < edge.min {
+                return Err(missing(
+                    &edge.predicate,
+                    fewer(edge.triple(), out[e] as usize, edge.min),
+                ));
+            }
         }
         Ok(())
     }
@@ -721,7 +804,7 @@ fn value(column: &Column, object: &Term) -> Option<Value> {
     }
 }
 
-fn unplaced(t: &Triple, reason: &str) -> Error {
+pub(crate) fn unplaced(t: &Triple, reason: &str) -> Error {
     Error::Unplaced {
         triple: format!("{t} ."),
         reason: reason.to_owned(),

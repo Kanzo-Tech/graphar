@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use futures::{StreamExt, stream::LocalBoxStream};
 use graphar_rdf::shapes::Shapes;
 use graphar_rdf::{
-    Cardinality, Error, Object, Options, Subject, by_class, grouped, read, shapes, write,
+    Cardinality, Error, Object, Options, Subject, by_class, grouped, read, shapes, validated, write,
 };
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
@@ -51,11 +51,13 @@ fn canonical() -> BTreeSet<String> {
         .collect()
 }
 
-/// How a test types its subjects: by class ([`by_class`]), or by a map of each subject's type.
+/// How a test types its subjects: by class ([`by_class`]), by a map of each subject's type (the
+/// assumed typing), or by validation ([`validated`]).
 #[derive(Clone, Copy, Debug)]
 enum Typed<'a> {
     ByClass,
     Nodes(&'a HashMap<String, String>),
+    Validated,
 }
 
 /// `triples` in the order given, a subject's run at a time, each run a [`Subject`] typed as
@@ -67,6 +69,7 @@ fn subjects<'a>(
 ) -> LocalBoxStream<'a, Result<Subject, Error>> {
     match typed {
         Typed::ByClass => by_class(shapes.schema(), in_order(triples)).boxed_local(),
+        Typed::Validated => validated(shapes, triples).boxed_local(),
         Typed::Nodes(nodes) => {
             let mut runs: Vec<Subject> = Vec::new();
             for t in triples {
@@ -123,9 +126,22 @@ fn shacl_and_shex_make_one_schema() {
     let shexj = shapes::shex::from_json(&data("people.shex.json")).expect("ShExJ");
     let shexc = shapes::shex::from_compact(&data("people.shex")).expect("ShExC");
     let (shacl, shexj, shexc) = (shacl.schema(), shexj.schema(), shexc.schema());
-    // ShEx `max` defaults to 1, SHACL's to unbounded: the documents say the same.
-    assert_eq!(shacl, shexj);
-    assert_eq!(shacl, shexc);
+    // ShEx `max` defaults to 1, SHACL's to unbounded: the documents say the same, but for one
+    // minimum. ShEx's `min` defaults to 1 as well, so `schema:name rdf:langString` requires an
+    // Organization's name, where the SHACL document gives it no `sh:minCount`.
+    assert_eq!(shexj, shexc);
+    let name = |schema: &graphar_rdf::Schema| schema.vertices[0].columns[1].clone();
+    assert_eq!(
+        (
+            name(shacl).predicate.as_str(),
+            name(shacl).min,
+            name(shexc).min
+        ),
+        ("https://schema.org/name", 0, 1)
+    );
+    let mut required = shacl.clone();
+    required.vertices[0].columns[1].min = 1;
+    assert_eq!(&required, shexc);
     // A type is a shape, named by it; the class it fixes is no column.
     assert_eq!(
         shacl
@@ -174,7 +190,7 @@ fn shacl_and_shex_make_one_schema() {
 }
 
 #[test]
-fn every_triple_comes_back_at_every_chunk_size_by_class_or_by_node() {
+fn every_triple_comes_back_at_every_chunk_size_under_every_typing() {
     let shacl = shapes::shacl::from_turtle(&data("people.shacl.ttl")).expect("SHACL");
     let shex = shapes::shex::from_compact(&data("people.shex")).expect("ShExC");
     let nodes: HashMap<String, String> = ["alice", "bob", "carol", "dave"]
@@ -191,6 +207,8 @@ fn every_triple_comes_back_at_every_chunk_size_by_class_or_by_node() {
         ("SHACL by class", &shacl, Typed::ByClass),
         ("ShEx by class", &shex, Typed::ByClass),
         ("by node", &shacl, Typed::Nodes(&nodes)),
+        ("SHACL validated", &shacl, Typed::Validated),
+        ("ShEx validated", &shex, Typed::Validated),
     ] {
         for chunk_size in [1, 2, 3, 1 << 20] {
             let (written, back) = round_trip(shapes, typed, chunk_size);
@@ -587,7 +605,7 @@ fn a_subject_has_its_own_triples_and_a_type_of_the_schema() {
         triples: alice.clone(),
     });
     assert!(
-        matches!(&err, Error::Typing { subject, types }
+        matches!(&err, Error::Typing { subject, types, .. }
             if subject == "https://example.org/alice" && types == &["Robot"]),
         "{err}"
     );

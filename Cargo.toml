@@ -37,6 +37,9 @@ shacl = { version = "0.3.29", default-features = false }
 rudof_rdf = { version = "0.3.29", default-features = false }
 rudof_iri = "0.3.29"
 prefixmap = "0.3.29"
+# The validated typing (`graphar_rdf::validated`): rudof's ShEx validator, with no features of its
+# own; it reaches `rudof_rdf` without `sparql`, so it builds for wasm32 like the readers.
+shex_validation = "0.3.29"
 # `arrow` only: a compression codec is the consumer's to turn on (`parquet/zstd`, …), and
 # `async`/`object_store` are off because both bring `tokio` into the wasm32 build.
 parquet = { version = "60", default-features = false, features = ["arrow"] }
