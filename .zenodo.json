@@ -1,0 +1,44 @@
+{
+  "title": "graphar: Apache GraphAr in Rust, and RDF stored as GraphAr",
+  "upload_type": "software",
+  "description": "Rust crates for Apache GraphAr (information files and Parquet data files, building for WebAssembly), graphar-rdf, which stores an RDF graph typed by ShEx or SHACL shapes as a valid GraphAr graph with its RDF reading as an RML-Core mapping, and @kanzo-tech/graphar, which reads such a graph on a host's DuckDB.",
+  "creators": [
+    {
+      "name": "Iglesias-Préstamo, Ángel",
+      "affiliation": "Kanzo.tech; WESO Lab, University of Oviedo",
+      "orcid": "0009-0004-0686-4341"
+    },
+    {
+      "name": "Sáez-Bravo, Francisco",
+      "affiliation": "Kanzo.tech; WESO Lab, University of Oviedo"
+    },
+    {
+      "name": "López, Mélida",
+      "affiliation": "Kanzo.tech"
+    },
+    {
+      "name": "Labra-Gayo, Jose-Emilio",
+      "affiliation": "WESO Lab, University of Oviedo",
+      "orcid": "0000-0001-8907-5348"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "Apache GraphAr",
+    "RDF",
+    "Parquet",
+    "ShEx",
+    "SHACL",
+    "RML",
+    "WebAssembly",
+    "Rust"
+  ],
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Kanzo-Tech/graphar",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}
