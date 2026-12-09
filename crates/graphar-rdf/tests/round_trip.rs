@@ -296,7 +296,12 @@ fn typed(triples: Vec<Triple>) -> impl futures::Stream<Item = Result<Subject, Er
             .iter()
             .find(|t| t.predicate.as_str() == "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
             .map(|t| t.object.to_string())
-            .and_then(|c| c.trim_end_matches('>').rsplit('/').next().map(str::to_owned))
+            .and_then(|c| {
+                c.trim_end_matches('>')
+                    .rsplit('/')
+                    .next()
+                    .map(str::to_owned)
+            })
             .unwrap_or_default();
     }
     futures::stream::iter(runs.into_iter().map(Ok))

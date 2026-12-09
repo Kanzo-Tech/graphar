@@ -155,7 +155,18 @@ describe('write and read back blank nodes', () => {
     const shapes: Shapes = { syntax: 'shacl', text: constant('BLANK_SHACL') };
     const triples = new Parser().parse(constant('BLANK_DATA'));
     const { dir, put } = await directory();
-    await write(put, { rdf: { shapes, triples } }, { chunkSize: 2 });
+    // Each subject labelled with its class's local name, as the fixture's producer types it.
+    const runs: Quad[][] = [];
+    for (const q of triples) {
+      const run = runs.at(-1);
+      if (run && run[0]!.subject.equals(q.subject)) run.push(q);
+      else runs.push([q]);
+    }
+    const subjects: Subject[] = runs.map((run) => ({
+      label: run.find((q) => q.predicate.value.endsWith('#type'))!.object.value.split('/').at(-1)!,
+      triples: run,
+    }));
+    await write(put, { rdf: { shapes, subjects } }, { chunkSize: 2 });
 
     const e = await engine();
     await using g = await attach(e, 'written_blank', (ps) => ps.map((p) => `${dir}/${p}`), { entry: 'graph.graph.yml' });
