@@ -1,5 +1,5 @@
 # How to cite this software. GitHub shows it as "Cite this repository"; Zenodo reads
-# .zenodo.json instead. The DOI goes here once Zenodo has archived a release.
+# .zenodo.json instead.
 cff-version: 1.2.0
 message: If you use this software, please cite it as below.
 type: software
@@ -19,6 +19,7 @@ authors:
     given-names: "Jose-Emilio"
     affiliation: "WESO Lab, University of Oviedo"
     orcid: "https://orcid.org/0000-0001-8907-5348"
+doi: "10.5281/zenodo.25043912"
 repository-code: "https://github.com/Kanzo-Tech/graphar"
 abstract: "Rust crates for Apache GraphAr (information files and Parquet data files, building for WebAssembly), graphar-rdf, which stores an RDF graph typed by ShEx or SHACL shapes as a valid GraphAr graph with its RDF reading as an RML-Core mapping, and @kanzo-tech/graphar, which reads such a graph on a host's DuckDB."
 keywords:
