@@ -27,8 +27,23 @@ function canonicalDouble(text: string): string {
   return `${mantissa.includes('.') ? mantissa : `${mantissa}.0`}E${Number(exponent)}`;
 }
 
+const XSD_DATE_TIME = 'http://www.w3.org/2001/XMLSchema#dateTime';
+
+/**
+ * A date-time's canonical form in UTC (XML Schema 1.1 Part 2 §3.3.7.2): a `timestamp` holds the
+ * instant, so `10:00:00.250+02:00` reads back `08:00:00.25Z`, as the round trip promises.
+ */
+function canonicalDateTime(text: string): string {
+  const [whole, fraction = ''] = new Date(text).toISOString().slice(0, -1).split('.') as [string, string?];
+  const kept = fraction.replace(/0+$/, '');
+  return `${whole}${kept === '' ? '' : `.${kept}`}Z`;
+}
+
+const canonical = (value: string, datatype: string): string =>
+  datatype === XSD_DOUBLE ? canonicalDouble(value) : datatype === XSD_DATE_TIME ? canonicalDateTime(value) : value;
+
 const literal = (value: string, datatype: string, language: string): string =>
-  `${JSON.stringify(datatype === XSD_DOUBLE ? canonicalDouble(value) : value)}${language !== '' ? `@${language}` : datatype === XSD_STRING ? '' : `^^<${datatype}>`}`;
+  `${JSON.stringify(canonical(value, datatype))}${language !== '' ? `@${language}` : datatype === XSD_STRING ? '' : `^^<${datatype}>`}`;
 
 const term = (t: Term): string => {
   if (t.termType === 'NamedNode') return `<${t.value}>`;

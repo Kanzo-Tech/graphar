@@ -33,6 +33,10 @@ property_groups:
         data_type: string
         is_primary: false
         is_nullable: true
+      - name: joined
+        data_type: timestamp
+        is_primary: false
+        is_nullable: true
       - name: motto
         data_type: langString
         is_primary: false

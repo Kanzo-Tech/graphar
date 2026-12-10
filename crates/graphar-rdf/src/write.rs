@@ -7,10 +7,10 @@ use std::sync::Arc;
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
     BooleanBuilder, Date32Builder, Float32Builder, Float64Builder, Int32Builder, Int64Builder,
-    ListBuilder, StringBuilder, StructBuilder,
+    ListBuilder, StringBuilder, StructBuilder, TimestampMillisecondBuilder,
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
-use arrow_schema::{DataType as Arrow, Field};
+use arrow_schema::{DataType as Arrow, Field, TimeUnit};
 use futures_util::{Stream, StreamExt};
 use graphar_info::{AdjListType, GraphInfo};
 use graphar_parquet::{
@@ -713,6 +713,8 @@ fn arrow_type(storage: Storage) -> Arrow {
         Storage::Int32 => Arrow::Int32,
         Storage::Bool => Arrow::Boolean,
         Storage::Date => Arrow::Date32,
+        // Without a zone, as C++ writes a `timestamp`: the instant is UTC's, the column's milliseconds.
+        Storage::Timestamp => Arrow::Timestamp(TimeUnit::Millisecond, None),
         Storage::Double => Arrow::Float64,
         Storage::Float => Arrow::Float32,
         Storage::LangString => crate::schema::lang_string_type(),
@@ -726,6 +728,7 @@ enum Builder {
     Int32(Int32Builder),
     Bool(BooleanBuilder),
     Date(Date32Builder),
+    Timestamp(TimestampMillisecondBuilder),
     Double(Float64Builder),
     Float(Float32Builder),
     Lang(StructBuilder),
@@ -738,6 +741,7 @@ fn builder(storage: Storage) -> Builder {
         Storage::Int32 => Builder::Int32(Int32Builder::new()),
         Storage::Bool => Builder::Bool(BooleanBuilder::new()),
         Storage::Date => Builder::Date(Date32Builder::new()),
+        Storage::Timestamp => Builder::Timestamp(TimestampMillisecondBuilder::new()),
         Storage::Double => Builder::Double(Float64Builder::new()),
         Storage::Float => Builder::Float(Float32Builder::new()),
         Storage::LangString => {
@@ -778,6 +782,7 @@ impl Builder {
             Self::Int32(b) => b,
             Self::Bool(b) => b,
             Self::Date(b) => b,
+            Self::Timestamp(b) => b,
             Self::Double(b) => b,
             Self::Float(b) => b,
             Self::Lang(b) => b,
@@ -790,6 +795,7 @@ impl Builder {
             Self::Int32(b) => b,
             Self::Bool(b) => b,
             Self::Date(b) => b,
+            Self::Timestamp(b) => b,
             Self::Double(b) => b,
             Self::Float(b) => b,
             Self::Lang(b) => b,
@@ -808,6 +814,8 @@ impl Builder {
             (Self::Bool(b), _) => b.append_null(),
             (Self::Date(b), Some(Value::Date(d))) => b.append_value(*d),
             (Self::Date(b), _) => b.append_null(),
+            (Self::Timestamp(b), Some(Value::Timestamp(t))) => b.append_value(*t),
+            (Self::Timestamp(b), _) => b.append_null(),
             (Self::Double(b), Some(Value::Double(v))) => b.append_value(*v),
             (Self::Double(b), _) => b.append_null(),
             (Self::Float(b), Some(Value::Float(v))) => b.append_value(*v),

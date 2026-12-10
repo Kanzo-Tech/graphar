@@ -77,7 +77,7 @@ describe.each([
     expect(written).toEqual({
       vertices: [['Organization', 1], ['Person', 4]],
       edges: [['Person_knows_Person', 4], ['Person_worksFor_Organization', 2]],
-      triples: 33,
+      triples: 35,
     });
     expect(paths.at(-1)).toBe('graph.graph.yml');
     expect(paths).toContain('vertex/Person/properties/chunk1');

@@ -81,6 +81,8 @@ describe.each([
       [{ object: literal('Alice') }, (l) => l.endsWith(' "Alice"')],
       // A double is matched by its value: bob's `1.80`, stored as a number, is `1.8E0` too.
       [{ object: literal('1.8E0', namedNode(`${XSD}double`)) }, (l) => l.endsWith(` "1.8E0"^^<${XSD}double>`)],
+      // An instant is matched by its value: bob's `10:00:00.250+02:00` is `08:00:00.25Z`.
+      [{ object: literal('2021-06-15T08:00:00.25Z', namedNode(`${XSD}dateTime`)) }, (l) => l.endsWith(` "2021-06-15T08:00:00.25Z"^^<${XSD}dateTime>`)],
       [{ predicate: ex('nothing') }, () => false],
     ];
     for (const [pattern, keep] of patterns) {

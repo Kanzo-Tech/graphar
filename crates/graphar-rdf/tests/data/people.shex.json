@@ -31,6 +31,8 @@
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#double" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/born", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#date" } },
+            { "type": "TripleConstraint", "predicate": "https://example.org/joined", "min": 0,
+              "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#dateTime" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/active", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#boolean" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/nick", "min": 0, "max": -1,

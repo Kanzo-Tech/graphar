@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Float32Type, Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, RecordBatch};
-use arrow_schema::DataType as Arrow;
+use arrow_schema::{DataType as Arrow, TimeUnit};
 use graphar_info::{GraphInfo, VertexInfo};
 use graphar_parquet::{
     DST_INDEX_COL, SRC_INDEX_COL, paths, read_adj_list_chunk, read_count, read_vertex_chunk,
@@ -350,6 +350,19 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
         Arrow::Date32 => {
             each(&|i| arrow_cast::display::array_value_to_string(array, i).unwrap_or_default())
         }
+        // Arrow's display of a zoneless millisecond timestamp, `YYYY-MM-DDThh:mm:ss[.fff]`, read as
+        // UTC: `xsd:dateTime`'s canonical form is that with the fraction's trailing zeros gone and `Z`.
+        Arrow::Timestamp(TimeUnit::Millisecond, None) => each(&|i| {
+            let shown = arrow_cast::display::array_value_to_string(array, i).unwrap_or_default();
+            let shown = match shown.split_once('.') {
+                Some((whole, fraction)) => match fraction.trim_end_matches('0') {
+                    "" => whole.to_owned(),
+                    kept => format!("{whole}.{kept}"),
+                },
+                None => shown,
+            };
+            format!("{shown}Z")
+        }),
         other => return Err(Error::Invalid(format!("a column of {other}"))),
     })
 }
