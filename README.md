@@ -1,165 +1,146 @@
 # graphar
 
-Rust crates for [Apache GraphAr](https://graphar.apache.org), the file format for property graphs:
-a graph as Parquet (or ORC, CSV, JSON) chunks, described by YAML information files. They implement
-the [format specification](https://graphar.apache.org/docs/specification/format), and every crate
-builds for `wasm32-unknown-unknown`.
+**RDF stored as [Apache GraphAr](https://graphar.apache.org) on Parquet.** An RDF graph typed by its
+shapes (SHACL or ShEx) is written as a valid GraphAr property graph, a vertex table per shape and an
+edge type per property between shapes, together with its RDF reading as an
+[RML-Core](https://w3id.org/rml/core/spec) mapping. Every GraphAr reader opens the result as a
+property graph, and every RML-Core processor reads it back as the RDF graph it was written from.
 
-| crate | what it is |
-| --- | --- |
-| [`graphar-info`](crates/graphar-info) | The information files: `GraphInfo`, `VertexInfo`, `EdgeInfo` and their parts, loaded from and dumped to YAML, and validated. No IO of its own |
-| [`graphar-parquet`](crates/graphar-parquet) | The data files in Parquet: vertex chunks, adjacency lists, offsets, edge properties and the count files, written and read through any [`object_store`](https://docs.rs/object_store), each chunk one row group whose Parquet `Statistics` carry its distinct counts. No runtime: its wasm32 build reaches no `tokio` |
-| [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written, and the plan evaluated natively gives back the triples written, up to canonical lexical form. That evaluation is a test fixture, the oracle (`tests/oracle`), not an API: it writes the `expected.nt` beside each graph of `conformance/rdf` that every other reader is compared with |
-| [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, and every read as SQL the host runs: a vertex, the edges of a type, common values, and patterns across types (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. The graph lives in Parquet and every consumer reads it as GraphAr; RDF is one reading of the same tables, for an RDF consumer and for rigour. `@kanzo-tech/graphar/rdf`: `rdf(graph)`, for a graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes): each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which the host runs as it runs `Graph.match`'s. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, subjects } })`, an RDF graph, each subject labelled with its shape, written through `graphar-rdf`'s streaming writer built for wasm32 (`packages/graphar/wasm`), every file through the host's `put`; the only entry that loads WebAssembly |
+This is the resource of *Leveraging Parquet for Representing RDF Data* (ESWC 2027, Resource track).
+It contains Rust crates for GraphAr's information and data files, the RDF writer, and a TypeScript
+package that reads a graph through any DuckDB. Every crate builds for `wasm32-unknown-unknown`, so
+the whole pipeline runs in a browser.
 
-They are tested against every information file and the Parquet data of
-[incubator-graphar-testing](https://github.com/apache/incubator-graphar-testing), and
-[`conformance/`](conformance) holds a graph `graphar-parquet` wrote, which CI opens with GraphAr's
-own C++ library (`conformance/read_cpp.py`).
+## The format
 
-```rust
-let graph = graphar_info::GraphInfo::load_file("ldbc_sample.graph.yml")?;
-graph.validate()?;
-for (file, yaml) in graph.dump()? { /* write it */ }
+A written graph is three kinds of file, all of them standard. Nothing else is needed to read it.
 
-// a vertex type's chunks from chunk 0 (or one chunk at a time), its count, then the graph's
-// documents, the graph document last
-let vertex = &graph.vertices[0];
-let n = graphar_parquet::write_vertices(&store, &root, vertex, 0, &batches, &options).await?;
-graphar_parquet::write_vertex_count(&store, &root, vertex, n).await?;
-graphar_parquet::write_info(&store, &root, &graph).await?;
 ```
+graph.graph.yml        GraphAr graph document; extra_info names the two files below
+Person.vertex.yml …    GraphAr information files, one per vertex and edge type
+vertex/  edge/         GraphAr data files: Parquet chunks, adjacency lists, count files
+mapping.ttl            RML-Core: how each table and column becomes triples
+shapes.ttl             the shape document, exactly as given (or shapes.shex, shapes.shexj)
+```
+
+| RDF, typed by shapes | GraphAr |
+| --- | --- |
+| a shape | a vertex type |
+| a node of that shape | a row, its IRI the primary key (`subject`) |
+| a predicate with a literal value | a column |
+| a predicate pointing at a node of another shape | an edge type `<Shape>_<predicate>_<Shape>` |
+| several values | `cardinality: set` |
+| `rdf:langString` | the user-defined type `langString`, declared as `gar/v1 (langString)` |
+
+The writer accepts a graph that conforms to the closed reading of its shapes: every subject belongs
+to exactly one shape, and every triple fits that shape's properties, cardinalities included. A
+subject's shape is its producer's typing, not its `rdf:type`. Any other graph is refused with the
+offending subject or triple, and nothing is committed. The information files are written last.
+
+The RDF reading is one plan in the mapping algebra of Min Oo and Hartig (ESWC 2025), and
+`mapping.ttl` is that plan serialized as RML-Core. Each triples map is named after the GraphAr
+names it reads (`<#Person>`, `<#Person/nick>`, `<#Person_knows_Person>`) and declares
+`dct:conformsTo` its shape. Reading back gives the triples that were written, up to the canonical
+lexical form of literals (`"031"^^xsd:integer` reads as `"31"`).
+
+## Packages
+
+| | what it is |
+| --- | --- |
+| [`graphar-info`](crates/graphar-info) | GraphAr's information files (`GraphInfo`, `VertexInfo`, `EdgeInfo`): load, validate, dump YAML. No IO |
+| [`graphar-parquet`](crates/graphar-parquet) | GraphAr's data files in Parquet, written and read through any [`object_store`](https://docs.rs/object_store). Each chunk is one row group whose `Statistics` carry its distinct count |
+| [`graphar-rdf`](crates/graphar-rdf) | The writer: RDF plus shapes (read by [rudof](https://github.com/rudof-project/rudof)) as GraphAr plus `mapping.ttl` (written by [`rml`](https://github.com/Kanzo-Tech/rml)). It streams, holding O(subjects + types × chunk size) when edges point at subjects already written |
+| [`@kanzo-tech/graphar`](packages/graphar) (npm) | The reader, on the host's DuckDB, and the writer built for wasm32 |
+
+## API
+
+The npm package has three entry points, one job each. After `attach`, every read is SQL that the
+host runs on its own engine, on demand: DuckDB reads only the Parquet columns and row groups a query
+needs, over HTTP range requests where the files are remote.
+
+```ts
+import { attach } from '@kanzo-tech/graphar';
+import { rdf } from '@kanzo-tech/graphar/rdf';
+import { write } from '@kanzo-tech/graphar/write';
+
+// Read the property graph: a view per vertex and edge type over the Parquet chunks.
+const graph = await attach(engine, 'g', (paths) => paths.map((p) => `${url}/${p}`), { entry: 'graph.graph.yml' });
+graph.vertexTypes;                       // types, properties, DuckDB types, Parquet statistics
+graph.match([{ as: 'p', type: 'Person' }, { edge: 'knows' }, { as: 'q', type: 'Person' }]).sql;
+
+// Read it as RDF: the same views, through mapping.ttl. null when the graph names no mapping.
+const view = await rdf(graph);
+view.match({ predicate: namedNode('https://example.org/knows') }).sql;   // a triple pattern as SQL
+
+// Write an RDF graph as GraphAr, each file through the host's put. The only entry that loads WASM.
+await write(put, { rdf: { shapes, subjects } });
+```
+
+In Rust, `graphar_rdf::write(store, root, &shapes, subjects, &options)` writes to any
+`object_store`, and `graphar-parquet` reads and writes the chunks one at a time.
+
+## Conformance
+
+Every claim is checked in CI against an independent implementation.
+
+| claim | checked by |
+| --- | --- |
+| The output is valid GraphAr | Apache GraphAr's C++ library (pip `graphar`) opens and reads [`conformance/sample`](conformance/sample) ([`read_cpp.py`](conformance/read_cpp.py)). The crates load every information file and Parquet file of [incubator-graphar-testing](https://github.com/apache/incubator-graphar-testing) |
+| `mapping.ttl` is valid RML-Core and reads back the graph | Morph-KGC 2.10 on DuckDB and PostgreSQL, and RMLMapper 8.1 on PostgreSQL, compared by RDF graph isomorphism ([`conformance/rml/run.py`](conformance/rml/run.py)) |
+| `mapping.ttl` is the plan | AlgeMapLoom translates it into the same plan, a pipeline per triples map ([`algemaploom.py`](conformance/rml/algemaploom.py)) |
+| Every reader gives the same triples | Each graph in [`conformance/rdf`](conformance/rdf) (one per shape syntax: SHACL, ShExC, ShExJ) has an `expected.nt` beside it. The **oracle**, a test fixture in `crates/graphar-rdf/tests/oracle`, evaluates the plan directly over the tables, with no SQL and no Turtle, and writes that file. `@kanzo-tech/graphar/rdf`, Morph-KGC and RMLMapper are compared against it |
+| Write then read is the identity | `crates/graphar-rdf/tests/round_trip.rs`, in any order of subjects; SHACL, ShExC and ShExJ give one schema |
+
+The conformance graphs are regenerated by the writer in CI, and CI fails on any difference. Known
+defects of the external tools are rewritten or explained in `run.py`, never hidden: for example,
+RMLMapper writes PostgreSQL booleans as `t`/`f`.
+
+## Reproducing
+
+Requires Rust (see `rust-toolchain.toml`), Node 22 with pnpm, and Python 3 with Java 21 for the
+RML processors.
+
+```sh
+cargo test --workspace                                   # crates, round trip, oracle
+d=crates/graphar-rdf/tests/data                          # write a graph, and its expected.nt
+cargo run -p graphar-rdf --example write -- $d/people.shacl.ttl $d/people.ttl $d/people.labels out 2
+pip install duckdb rdflib morph-kgc==2.10.0 duckdb-engine psycopg2-binary
+python3 -I conformance/rml/run.py out out/expected.nt    # Morph-KGC on DuckDB (--pg, --rmlmapper for the rest)
+pnpm install && pnpm build:wasm && pnpm test             # the npm package on a native DuckDB
+pip install graphar==0.13.0.dev1 && python conformance/read_cpp.py conformance   # GraphAr's C++ reader
+```
+
+`.github/workflows/ci.yml` runs exactly this, with the versions pinned.
 
 ## Where this departs from GraphAr's C++ library
 
-The specification comes first, C++ where it is silent, and each departure is commented at the code
-with the sentence it follows. The one that matters to a reader is **user-defined types**. The
-specification says: "GraphAr also supports the user-defined data types, which can be used to
-represent complex data structures, such as the struct, map, and union types" (format.md,
-"Property Data Types"), and C++ implements the declaration (`gar/v1 (langString)`) but not the type:
-its `DataType::TypeNameToDataType` throws "Unsupported data type" on any name outside a fixed list,
-so `GraphInfo::Load` fails for the whole graph. It fails the same way for `time`, which the
-specification lists. These crates follow the specification:
+The specification comes first, and the C++ library where the specification is silent. Every
+departure is commented in the code with the sentence of the specification it follows. One matters to
+a reader: **user-defined types**. The specification allows them ("GraphAr also supports the
+user-defined data types", format.md, *Property Data Types*), and C++ parses the declaration
+(`gar/v1 (langString)`) but not the type. As a result, `GraphInfo::Load` rejects any graph that uses
+one, and the same happens with `time`.
 
-- `graphar-info` reads and writes `data_type: langString` with `cardinality: set` and requires the
-  version to declare `langString`. The list is the cardinality's: C++'s writer wraps every property
-  that is not `single` in an Arrow list, so also writing `list<…>` would wrap it twice.
-- `graphar-parquet` takes the Arrow type of each user-defined type from the caller
-  (`UserTypes`), because the specification defines none; a column must match it exactly. `langString`
-  as `STRUCT<value: STRING, lang: STRING>` is stored as Parquet `LIST<STRUCT<value, lang>>`.
-- `@kanzo-tech/graphar` reads the Parquet types as they are (a DuckDB `STRUCT(value VARCHAR, lang
-  VARCHAR)[]`), and needs `userTypes` only to type a view that has no rows.
-
-`graphar-info` still carries `time`, which the specification lists; a writer that wants a reader
-to open the graph writes such a value as `string`, since neither C++ nor Java accepts `time`.
-
-`conformance/user_defined/` is such a graph and `conformance/read_cpp.py` records what C++ does with
-it: it refuses it, and the check fails the day C++ opens it. `conformance/sample/`, which C++ opens
-and reads, has no such column.
-
-## RDF
-
-`graphar-rdf` writes an RDF graph that conforms to the closed reading of its shapes (`sh:closed`,
-ShEx `CLOSED`): every subject an IRI of exactly one shape, and every triple a value of one of that
-shape's properties or an edge to a node of the shape it names, with each property's minimum and
-maximum respected. A node's type is the shape it validates against, not its `rdf:type`, which is a
-predicate like any other; a shape that fixes it to one class has it written as the triples map's
-`rml:class`. A typing gives each subject one shape, and the writer assumes it, as an unchecked
-constructor does: `write` takes a stream of `Subject`s, each a subject's triples and the label of
-its shape's vertex type, and the producer guarantees the label by construction. The producers
-today are mapping languages, which made each subject for a shape and know which. Nothing is
-validated but what placing checks — columns, datatypes, cardinalities (a minimum as well as a
-maximum: ShEx `min`, `sh:minCount`), references, the class a shape fixes — and it streams. A
-validated typing, where a validator decides each subject's shape for RDF of unknown origin, is
-future work. Any other graph is refused, with
-the subject and the types it was given, the subject and the predicate it lacks, or the first triple
-that has no place and why, and is not committed: the information files are written last, and only
-once every triple has its place. A literal is stored as its value, so `"031"^^xsd:integer` reads
-back as `"31"^^xsd:integer`. The reading is one plan in the mapping algebra of Min Oo and Hartig
-(ESWC 2025), which the tests' oracle evaluates and which is written as RML-Core, with the language of a
-tagged string read per row. It delimits every SQL identifier and writes standard SQL, and
-[`conformance/rml/run.py`](conformance/rml/run.py) runs it in CI through Morph-KGC on DuckDB and
-PostgreSQL and RMLMapper on PostgreSQL, against the oracle's `expected.nt`. One defect of RMLMapper 8.1.0
-is explained rather than hidden there: booleans read from PostgreSQL as `t`/`f`. And
-[`conformance/rml/algemaploom.py`](conformance/rml/algemaploom.py) checks that AlgeMapLoom
-(RMLio/mappingloom-rs) translates `mapping.ttl` into the same plan: a pipeline per triples map, over
-its source, writing its triples.
-
-`write` takes the subjects one at a time, in any order, and refuses a subject that comes twice.
-It streams: each subject's
-row is the next of its type, and a chunk is written as soon as it fills, through `graphar-parquet`'s
-`write_vertices` and `write_edges` a chunk and a part at a time. It holds what GraphAr's layout
-forces: every subject's IRI with its type and row (an adjacency list holds the destination's row,
-and an edge may name a subject before its triples arrive), the open chunk of each vertex type, the
-edges from each chunk of sources until the chunk is written and all their destinations have
-arrived, and one subject's triples. That is O(subjects + types × `chunk_size`) when destinations
-come first, and each forward reference holds the part it is in until its destination arrives; an
-edge whose destination never does is refused at the end. A row's internal id is its arrival order
-within its type. A refused stream leaves the full chunks and parts it wrote, with no count file,
-mapping or information file, and nothing deletes them: write into an empty root.
-
-Mapping and shapes are each their own file. The mapping is RML-Core and says only how
-each table and column becomes triples; each vertex type's triples map adds one statement,
-`dct:conformsTo` its shape, which generates no triple and is what the producer's typing says of
-every row. The writer saves the shape document beside the graph exactly as it read it, as
-`shapes.ttl` (SHACL in Turtle), `shapes.shex` (ShExC) or `shapes.shexj` (ShExJ), and the graph
-document's `extra_info` names it under the key `shapes`, and `mapping.ttl` under the key `mapping`. Labels and descriptions are the shapes' (`sh:name`, `sh:description`; in ShExJ, `rdfs:label`
-and `rdfs:comment` annotations) and are read from there: without shapes there are no labels, and a
-consumer shows an IRI's local name. A triples map is named by the GraphAr names it reads:
-`<#Person>`, `<#Person/nick>`, `<#Person_knows_Person>`.
-
-`@kanzo-tech/graphar`'s `attach` reads such a graph back: there is one way to attach a graph, and
-the file, not the caller, says whether it is RDF. When the graph document's `extra_info` names a
-mapping, the `Graph` has `rdf`, and a mapping it names that does not read is refused. It parses the
-mapping with N3.js, reads only
-the RML-Core subset `graphar-rdf` writes, refuses anything else, and matches each triples map to
-its type, column or edge type by its name, never by its SQL. Each vertex type has `iri` (the class
-its shape fixes) and `shape`, each property `iri` (the predicate), `termType` and `datatype`, and
-each edge type `iri`, each with the `label` and `description` its shapes give. Those come from
-`sh:name` and `sh:description` in SHACL, or the `rdfs:label` and `rdfs:comment` annotations in
-ShExJ, preferring the untagged literal, then `en`; ShExC gives none, since there is no ShExC parser
-here. `match(pattern)` reads the mapping backwards: a triple pattern (subject, predicate, object,
-each bound or free) becomes one SQL query over only the triples maps that can make such a triple,
-a bound subject or object a filter on its column, with the mapping's table names bound to the
-graph's views as the statement's own common table expressions. It composes with any other SQL on
-the engine, which runs it: the package runs no query of its own here. Without a pattern it gives
-back exactly the triples of the `expected.nt` beside each graph of `conformance/rdf`, the three
-graphs the example writes from `people.ttl`, each subject labelled by `people.labels`, and the
-oracle's reading of them; CI checks they are exactly what the writer and the oracle give today.
-
-`@kanzo-tech/graphar/write` is the other direction, in JavaScript: `write(put, { rdf: { shapes,
-subjects } }, options)`, each subject `{ label, triples }` (its shape's vertex type and its RDF/JS
-quads), streams them to `graphar-rdf`'s writer built for wasm32 as N-Triples, a batch at a time,
-putting each file through the host's `put` as it is finished
-and the graph document last. A host in a browser puts into its storage, and Node into a directory;
-`attach` reads the result back as GraphAr, and `rdf(graph)` as RDF. The chunks are Snappy, the codec that builds for
-wasm32 without a C compiler. Nothing in the package but `/write` loads WebAssembly, so `attach`
-stays a TypeScript module.
+These crates follow the specification. `langString` is `STRUCT<value, lang>` stored with
+`cardinality: set`, and the caller supplies its Arrow type, since GraphAr defines none.
+[`conformance/user_defined`](conformance/user_defined) is such a graph. `read_cpp.py` records that
+C++ refuses it, and that check starts failing the day C++ accepts it.
 
 ## Releasing
 
-A release is a GitHub Release, and its body is the release notes: there is no CHANGELOG. The tag
-decides the version and every artifact shares it (`graphar-info`, `graphar-parquet`,
-`graphar-rdf`, `@kanzo-tech/graphar`).
-
-1. In one commit, set `version` in every `crates/*/Cargo.toml` and in `packages/*/package.json` (and
-   the versions of the path dependencies in the root `Cargo.toml`), then merge it.
-2. Publish a GitHub Release tagged `v<version>` on that commit (`v0.1.0-alpha.0`; a prerelease tag
-   publishes to npm under its identifier as the dist-tag).
-3. `.github/workflows/release.yml` checks the tag against every manifest, runs the whole CI chain on
-   the commit, then publishes `graphar-info`, `graphar-parquet`, `graphar-rdf` and the npm package.
-4. Zenodo archives the release by itself and gives it a DOI (see *Citing*).
-
-The repository needs two secrets, `CRATES_IO_TOKEN` (crates.io, publish scopes) and `NPM_TOKEN` (an
-npm automation token for `@kanzo-tech`). npm packages are published with provenance.
+The tag decides the version, and every artifact shares it. Bump `version` in every manifest in one
+commit, merge it, then publish a GitHub Release tagged `v<version>` on that commit. The release body
+is the release notes, and there is no CHANGELOG. `.github/workflows/release.yml` checks the tag
+against the manifests, runs CI, and publishes the three crates and the npm package (with
+provenance). Zenodo archives each release.
 
 ## Citing
 
-[`CITATION.cff`](CITATION.cff) says how to cite these crates and the package, and GitHub shows it as *Cite this
-repository*. Every GitHub Release is archived on [Zenodo](https://zenodo.org), which reads its
-metadata from [`.zenodo.json`](.zenodo.json) and gives the release a DOI; one concept DOI names
-every version, and it is written into both files once the first release is archived.
+Cite the version you used. Every release is archived on [Zenodo](https://zenodo.org) with a DOI;
+the concept DOI [10.5281/zenodo.25043912](https://doi.org/10.5281/zenodo.25043912) names every
+version. [`CITATION.cff`](CITATION.cff) has the full metadata, and GitHub shows it as *Cite this
+repository*.
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE).
