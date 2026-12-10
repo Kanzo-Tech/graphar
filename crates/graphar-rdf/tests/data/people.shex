@@ -12,6 +12,7 @@ shape:Person {
   ex:age xsd:integer ? ;
   ex:height xsd:double ? ;
   ex:born xsd:date ? ;
+  ex:joined xsd:dateTime ? ;
   ex:active xsd:boolean ? ;
   ex:nick rdf:langString * ;
   ex:motto rdf:langString ? ;

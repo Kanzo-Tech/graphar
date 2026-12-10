@@ -11,7 +11,7 @@ The mapping is run **as written**, but for three defects of Morph-KGC 2.10 that 
 avoid, each a rewrite here (findings F6 to F8 of the run over fossil's programs, 2026-10-19):
 F6, it reads only its own rml:tableName/rml:query and ignores RML-IO's rml:iterator with a SQL2008
 formulation, giving zero triples and no error; F7, a source column named `subject` is overwritten
-(or `predicate`, `object`, `graph`) is overwritten by its own working column of that name; F8, an SQL NULL becomes the literal "None" unless na_values says so.
+(or `predicate`, `object`, `graph`) is overwritten by its own working column of that name; F8, an SQL NULL becomes the literal "None" (and in a timestamp column "NaT") unless na_values says so.
 RMLMapper needs only what every processor needs, a database for the abstract rml:source (F4).
 
 One defect of RMLMapper 8.1.0 is not rewritten but **explained**: a difference counts as one only
@@ -50,6 +50,7 @@ XSD = "http://www.w3.org/2001/XMLSchema#"
 INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
 FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
+XSD_DATE_TIME = URIRef(XSD + "dateTime")
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 
@@ -65,6 +66,8 @@ def canon(g):
             o = Literal({"1": "true", "0": "false"}.get(str(o), str(o)), datatype=o.datatype)
         elif isinstance(o, Literal) and o.datatype in FLOATS:
             o = Literal(canonical_float(str(o)), datatype=o.datatype)
+        elif isinstance(o, Literal) and o.datatype == XSD_DATE_TIME:
+            o = Literal(canonical_instant(str(o)), datatype=o.datatype)
         out.add((s, p, o))
     return out
 
@@ -87,6 +90,22 @@ def canonical_float(text):
     sign, digits, exponent = Decimal(repr(v)).normalize().as_tuple()
     shown = "".join(map(str, digits))
     return f"{'-' if sign else ''}{shown[0]}.{shown[1:] or '0'}E{len(digits) + exponent - 1}"
+
+
+def canonical_instant(text):
+    """XML Schema 1.1's canonical form of a date-time in UTC (§3.3.7.2): the column is a zoneless
+    timestamp holding UTC, so a processor that writes it without a zone (`2021-06-15 08:00:00.250`)
+    wrote UTC. The fraction loses its trailing zeros, and `Z` ends it. A text that is no date-time is
+    kept as written, for the comparison to report."""
+    from datetime import datetime, timezone
+
+    try:
+        t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    t = (t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t).astimezone(timezone.utc)
+    fraction = f"{t.microsecond:06d}".rstrip("0")
+    return t.strftime("%Y-%m-%dT%H:%M:%S") + (f".{fraction}" if fraction else "") + "Z"
 
 
 def parse(path, fmt=None):
@@ -122,6 +141,7 @@ PGTYPE = {
     "BOOLEAN": "boolean",
     "DOUBLE": "double precision",
     "FLOAT": "real",
+    "TIMESTAMP": "timestamp",
 }
 
 
@@ -215,7 +235,7 @@ def morph(graph, work, db_url, tag):
         "[CONFIGURATION]\n"
         f"output_file={out}\nnumber_of_processes=1\n"
         # F8.
-        "na_values=,nan,None\n"
+        "na_values=,nan,None,NaT\n"
         f"[DataSource1]\nmappings={m}\ndb_url={db_url}\n"
     )
     r = subprocess.run([sys.executable, "-m", "morph_kgc", str(cfg)], capture_output=True, text=True, timeout=1800)

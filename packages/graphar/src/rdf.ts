@@ -119,6 +119,10 @@ const RDF_LANG_STRING = `${RDF}langString`;
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 /** The datatypes graphar-rdf stores as `double` and `float`: a column of numbers, not of text. */
 const FLOATING = new Set(['http://www.w3.org/2001/XMLSchema#double', 'http://www.w3.org/2001/XMLSchema#float']);
+/** The datatype graphar-rdf stores as `timestamp`: an instant, in UTC milliseconds. */
+const XSD_DATE_TIME = 'http://www.w3.org/2001/XMLSchema#dateTime';
+/** An `xsd:dateTime` lexical form with a time zone, the only kind a `timestamp` holds. */
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const DCT_CONFORMS_TO = 'http://purl.org/dc/terms/conformsTo';
 const SH = 'http://www.w3.org/ns/shacl#';
 const RDFS_LABEL = 'http://www.w3.org/2000/01/rdf-schema#label';
@@ -513,9 +517,15 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
         // `1.8E0`; RDF 1.1 Concepts §3.3 makes them one literal), save the three values XML Schema
         // spells its own way, which DuckDB writes `inf`, `-inf` and `nan`.
         const column = `q.${o.reference}`;
+        // A date-time column is instants in UTC milliseconds: its text is XML Schema's canonical form,
+        // `2021-06-15T08:00:00.25Z`, which no engine cast writes.
+        const instant = datatype === XSD_DATE_TIME;
+        const fraction = `millisecond(${column}) % 1000`;
         const value = floating
           ? `CASE WHEN isnan(${column}) THEN 'NaN' WHEN isinf(${column}) THEN CASE WHEN ${column} > 0 THEN 'INF' ELSE '-INF' END ELSE ${text(column)} END`
-          : node(column, o.termType);
+          : instant
+            ? `strftime(${column}, '%Y-%m-%dT%H:%M:%S') || CASE WHEN ${fraction} = 0 THEN '' ELSE rtrim('.' || lpad(CAST(${fraction} AS VARCHAR), 3, '0'), '0') END || 'Z'`
+            : node(column, o.termType);
         const tag = o.language === undefined ? NULL : text(`q.${o.language}`);
         const filters = [...where, `q.${o.reference} IS NOT NULL`, ...(o.language === undefined ? [] : [`q.${o.language} IS NOT NULL`])];
         if (object !== undefined) {
@@ -525,8 +535,14 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
             if (o.termType !== 'Literal' || object.datatype.value !== datatype) continue;
             if (o.language !== undefined) filters.push(`lower(${tag}) = ${lit(object.language.toLowerCase())}`);
           }
-          // A number is matched by its value, which every lexical form of it spells.
-          filters.push(floating ? `${column} = TRY_CAST(${lit(object.value)} AS DOUBLE)` : `${value} = ${lit(object.value)}`);
+          // A number or an instant is matched by its value, which every lexical form of it spells.
+          filters.push(
+            floating
+              ? `${column} = TRY_CAST(${lit(object.value)} AS DOUBLE)`
+              : instant
+                ? DATE_TIME.test(object.value) ? `epoch_ms(${column}) = ${Date.parse(object.value)}` : 'false'
+                : `${value} = ${lit(object.value)}`,
+          );
         }
         selects.push(
           `${row(s, lit(o.predicate), value, lit(o.termType), datatype === undefined ? NULL : lit(datatype), tag)} FROM ${from} AS q WHERE ${filters.join(' AND ')}`,

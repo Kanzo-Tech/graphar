@@ -24,11 +24,20 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 /// Typed are the datatypes a GraphAr column holds the value of: `xsd:integer` and `xsd:long`
 /// (`int64`), `xsd:int` (`int32`), `xsd:boolean`, `xsd:date` without a time zone, `xsd:double`
 /// (`double`) and `xsd:float` (`float`) — the two are IEEE 754 binary64 and binary32 (XML Schema
-/// 1.1 Part 2 §3.3.5, §3.3.4), which is what GraphAr's `double` and `float` are. A literal reads
+/// 1.1 Part 2 §3.3.5, §3.3.4), which is what GraphAr's `double` and `float` are — and
+/// `xsd:dateTime` with a time zone (`timestamp`, "milliseconds since the Unix epoch"). A literal reads
 /// back in its canonical form ([`lexical_of`]), as an integer's does; a host that renders the
 /// column with its engine's text writes another lexical form of the same value, which RDF 1.1
 /// Concepts §3.3 makes the same literal. Everything else is kept as text with its datatype in the
-/// mapping: GraphAr has no decimal, and a date-time's time zone is not a column's.
+/// mapping: GraphAr has no decimal.
+///
+/// **A date-time is the instant it names.** A `timestamp` holds an instant and no offset, so a
+/// date-time reads back in UTC: `15:00:00+01:00` as `14:00:00Z`. XML Schema 1.1 Part 2 §3.3.7 makes
+/// the two equal and not identical (the offset is the value's seventh property); this crate keeps
+/// the instant and drops the offset, as it keeps a double's value and drops its lexical form. A
+/// date-time without a time zone names no instant and is refused, as a date with one is, and so is a
+/// fraction finer than a millisecond. Until 0.1.0-alpha.6 a date-time was text, which no reader could
+/// put on a time axis; a reader that needs the producer's offset is what would bring it back.
 ///
 /// Until 0.1.0-alpha.5 a float was text too, on the ground that engines disagree on which text a
 /// cast writes. That held a number no reader could chart, map or compare, to keep a lexical form no
@@ -40,6 +49,7 @@ pub(crate) fn storage_of(datatype: &str) -> Storage {
         Some("int") => Storage::Int32,
         Some("boolean") => Storage::Bool,
         Some("date") => Storage::Date,
+        Some("dateTime") => Storage::Timestamp,
         Some("double") => Storage::Double,
         Some("float") => Storage::Float,
         _ => Storage::String,
@@ -55,6 +65,8 @@ pub(crate) enum Value {
     Bool(bool),
     /// Days since 1970-01-01.
     Date(i32),
+    /// Milliseconds since 1970-01-01T00:00:00Z.
+    Timestamp(i64),
     Double(f64),
     Float(f32),
 }
@@ -77,6 +89,7 @@ pub(crate) fn parse(storage: Storage, lexical: &str) -> Option<Value> {
             _ => return None,
         },
         Storage::Date => Value::Date(date(lexical)?),
+        Storage::Timestamp => Value::Timestamp(date_time(lexical)?),
         Storage::Double => Value::Double(floating(lexical)?),
         Storage::Float => Value::Float(floating(lexical)?),
     })
@@ -90,6 +103,7 @@ pub(crate) fn lexical_of(value: &Value) -> String {
         Value::Int32(i) => i.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Date(days) => civil(*days),
+        Value::Timestamp(ms) => instant(*ms),
         Value::Double(v) => canonical_float(*v, format!("{v:E}")),
         Value::Float(v) => canonical_float(f64::from(*v), format!("{v:E}")),
     }
@@ -181,6 +195,78 @@ fn date(text: &str) -> Option<i32> {
         return None;
     }
     i32::try_from(days_from_civil(y, m, d)).ok()
+}
+
+/// An `xsd:dateTime` with a time zone, XML Schema 1.1 Part 2 §3.3.7.1's
+/// `YYYY-MM-DDThh:mm:ss(.s+)?(Z|(+|-)hh:mm)` in years 0001 to 9999, as milliseconds since the epoch:
+/// `24:00:00` is the first instant of the next day, an offset is at most `14:00`, and a fraction's
+/// digits past the third must be zeros.
+fn date_time(text: &str) -> Option<i64> {
+    let (day, rest) = text.split_once('T')?;
+    let days = i64::from(date(day)?);
+    let b = rest.as_bytes();
+    if b.len() < 8 || b[2] != b':' || b[5] != b':' {
+        return None;
+    }
+    let num = |s: &str| -> Option<i64> {
+        (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let (h, m, s) = (num(&rest[0..2])?, num(&rest[3..5])?, num(&rest[6..8])?);
+    let after = &rest[8..];
+    let zone_at = after.find(['Z', '+', '-'])?;
+    let (fraction, zone) = after.split_at(zone_at);
+    let ms = match fraction.strip_prefix('.') {
+        None if fraction.is_empty() => 0,
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) => {
+            let (kept, finer) = digits.split_at(digits.len().min(3));
+            if finer.bytes().any(|c| c != b'0') {
+                return None;
+            }
+            num(&format!("{kept:0<3}"))?
+        }
+        _ => return None,
+    };
+    let offset = match zone {
+        "Z" => 0,
+        _ => {
+            let z = zone.as_bytes();
+            if z.len() != 6 || z[3] != b':' {
+                return None;
+            }
+            let (zh, zm) = (num(&zone[1..3])?, num(&zone[4..6])?);
+            if zm > 59 || zh * 60 + zm > 14 * 60 {
+                return None;
+            }
+            let minutes = zh * 60 + zm;
+            if z[0] == b'-' { -minutes } else { minutes }
+        }
+    };
+    let end_of_day = h == 24 && m == 0 && s == 0 && ms == 0;
+    if !(h < 24 || end_of_day) || m > 59 || s > 59 {
+        return None;
+    }
+    Some((((days * 24 + h) * 60 + m - offset) * 60 + s) * 1000 + ms)
+}
+
+/// XML Schema 1.1 Part 2's canonical form of an instant, in UTC (§3.3.7.2): `YYYY-MM-DDThh:mm:ss`,
+/// the fraction without trailing zeros and none at all when whole, then `Z`.
+fn instant(ms: i64) -> String {
+    let (days, of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    let (h, m, s, frac) = (
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000,
+    );
+    let day = civil(i32::try_from(days).expect("a day the column holds"));
+    let fraction = if frac == 0 {
+        String::new()
+    } else {
+        format!(".{frac:03}").trim_end_matches('0').to_owned()
+    };
+    format!("{day}T{h:02}:{m:02}:{s:02}{fraction}Z")
 }
 
 /// Howard Hinnant's `days_from_civil`.
@@ -276,6 +362,43 @@ mod tests {
                 Some(Value::Double(v)),
                 "{back}"
             );
+        }
+    }
+
+    #[test]
+    fn a_date_time_is_its_instant_and_reads_back_in_utc() {
+        for (form, canonical) in [
+            ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+            ("2010-02-14T15:32:10.447+00:00", "2010-02-14T15:32:10.447Z"),
+            ("2010-02-14T15:32:10.4470-00:00", "2010-02-14T15:32:10.447Z"),
+            ("2010-02-14T15:32:10.500Z", "2010-02-14T15:32:10.5Z"),
+            ("2024-03-01T00:30:00+01:00", "2024-02-29T23:30:00Z"),
+            ("1969-12-31T23:59:59.999Z", "1969-12-31T23:59:59.999Z"),
+            ("2024-12-31T24:00:00Z", "2025-01-01T00:00:00Z"),
+            ("2024-01-01T00:00:00-14:00", "2024-01-01T14:00:00Z"),
+        ] {
+            let value = parse(Storage::Timestamp, form).expect(form);
+            assert_eq!(lexical_of(&value), canonical, "{form}");
+            assert_eq!(
+                parse(Storage::Timestamp, canonical),
+                Some(value),
+                "{canonical}"
+            );
+        }
+        for not in [
+            "2010-02-14T15:32:10",
+            "2010-02-14T15:32:10.447",
+            "2010-02-14T15:32:10.4471Z",
+            "2010-02-14T24:00:01Z",
+            "2010-02-14T15:60:00Z",
+            "2010-02-14T15:32:10+14:01",
+            "2010-02-14T15:32:10+1:00",
+            "2010-02-14T15:32:10.Z",
+            "2010-02-14 15:32:10Z",
+            "2010-02-30T00:00:00Z",
+            "2010-02-14",
+        ] {
+            assert_eq!(parse(Storage::Timestamp, not), None, "{not}");
         }
     }
 

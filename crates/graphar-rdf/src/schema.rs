@@ -111,6 +111,8 @@ pub enum Storage {
     Bool,
     /// `date`.
     Date,
+    /// `timestamp`.
+    Timestamp,
     /// `double`.
     Double,
     /// `float`.
@@ -233,6 +235,7 @@ impl Storage {
             Self::Int32 => DataType::Int32,
             Self::Bool => DataType::Bool,
             Self::Date => DataType::Date,
+            Self::Timestamp => DataType::Timestamp,
             Self::Double => DataType::Double,
             Self::Float => DataType::Float,
             Self::LangString => DataType::UserDefined(LANG_STRING.to_owned()),

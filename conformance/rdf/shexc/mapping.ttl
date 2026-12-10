@@ -38,7 +38,7 @@ _:b10 rml:reference "lang" .
 <#Person> a rml:TriplesMap ;
 	rml:logicalSource _:b11 ;
 	rml:subjectMap _:b13 ;
-	rml:predicateObjectMap _:b14 , _:b16 , _:b18 , _:b20 , _:b22 , _:b24 , _:b26 ;
+	rml:predicateObjectMap _:b14 , _:b16 , _:b18 , _:b20 , _:b22 , _:b24 , _:b26 , _:b28 ;
 	<http://purl.org/dc/terms/conformsTo> <https://example.org/shapes/Person> .
 _:b11 a rml:LogicalSource ;
 	rml:source _:b12 ;
@@ -71,82 +71,86 @@ _:b24 rml:predicate <https://example.org/homepage> ;
 	rml:objectMap _:b25 .
 _:b25 rml:reference "homepage" ;
 	rml:termType rml:IRI .
-_:b26 rml:predicate <https://schema.org/name> ;
+_:b26 rml:predicate <https://example.org/joined> ;
 	rml:objectMap _:b27 .
-_:b27 rml:reference "name_2" .
+_:b27 rml:reference "joined" ;
+	rml:datatype xsd:dateTime .
+_:b28 rml:predicate <https://schema.org/name> ;
+	rml:objectMap _:b29 .
+_:b29 rml:reference "name_2" .
 <#Person/motto> a rml:TriplesMap ;
-	rml:logicalSource _:b28 ;
-	rml:subjectMap _:b30 ;
-	rml:predicateObjectMap _:b31 .
-_:b28 a rml:LogicalSource ;
-	rml:source _:b29 ;
+	rml:logicalSource _:b30 ;
+	rml:subjectMap _:b32 ;
+	rml:predicateObjectMap _:b33 .
+_:b30 a rml:LogicalSource ;
+	rml:source _:b31 ;
 	rml:referenceFormulation rml:SQL2008Query ;
 	rml:iterator "SELECT \"subject\", (\"motto\").\"value\" AS \"value\", (\"motto\").\"lang\" AS \"lang\" FROM \"Person\"" .
-_:b29 a rml:Source .
-_:b30 rml:reference "subject" ;
+_:b31 a rml:Source .
+_:b32 rml:reference "subject" ;
 	rml:termType rml:IRI .
-_:b31 rml:predicate <https://example.org/motto> ;
-	rml:objectMap _:b32 .
-_:b32 rml:reference "value" ;
-	rml:languageMap _:b33 .
-_:b33 rml:reference "lang" .
+_:b33 rml:predicate <https://example.org/motto> ;
+	rml:objectMap _:b34 .
+_:b34 rml:reference "value" ;
+	rml:languageMap _:b35 .
+_:b35 rml:reference "lang" .
 <#Person/nick> a rml:TriplesMap ;
-	rml:logicalSource _:b34 ;
-	rml:subjectMap _:b36 ;
-	rml:predicateObjectMap _:b37 .
-_:b34 a rml:LogicalSource ;
-	rml:source _:b35 ;
+	rml:logicalSource _:b36 ;
+	rml:subjectMap _:b38 ;
+	rml:predicateObjectMap _:b39 .
+_:b36 a rml:LogicalSource ;
+	rml:source _:b37 ;
 	rml:referenceFormulation rml:SQL2008Query ;
 	rml:iterator "SELECT t.\"subject\", (t.n).\"value\" AS \"value\", (t.n).\"lang\" AS \"lang\" FROM (SELECT \"subject\", unnest(\"nick\") AS n FROM \"Person\") AS t" .
-_:b35 a rml:Source .
-_:b36 rml:reference "subject" ;
+_:b37 a rml:Source .
+_:b38 rml:reference "subject" ;
 	rml:termType rml:IRI .
-_:b37 rml:predicate <https://example.org/nick> ;
-	rml:objectMap _:b38 .
-_:b38 rml:reference "value" ;
-	rml:languageMap _:b39 .
-_:b39 rml:reference "lang" .
+_:b39 rml:predicate <https://example.org/nick> ;
+	rml:objectMap _:b40 .
+_:b40 rml:reference "value" ;
+	rml:languageMap _:b41 .
+_:b41 rml:reference "lang" .
 <#Person/tag> a rml:TriplesMap ;
-	rml:logicalSource _:b40 ;
-	rml:subjectMap _:b42 ;
-	rml:predicateObjectMap _:b43 .
-_:b40 a rml:LogicalSource ;
-	rml:source _:b41 ;
+	rml:logicalSource _:b42 ;
+	rml:subjectMap _:b44 ;
+	rml:predicateObjectMap _:b45 .
+_:b42 a rml:LogicalSource ;
+	rml:source _:b43 ;
 	rml:referenceFormulation rml:SQL2008Query ;
 	rml:iterator "SELECT \"subject\", unnest(\"tag\") AS \"value\" FROM \"Person\"" .
-_:b41 a rml:Source .
-_:b42 rml:reference "subject" ;
+_:b43 a rml:Source .
+_:b44 rml:reference "subject" ;
 	rml:termType rml:IRI .
-_:b43 rml:predicate <https://example.org/tag> ;
-	rml:objectMap _:b44 .
-_:b44 rml:reference "value" .
+_:b45 rml:predicate <https://example.org/tag> ;
+	rml:objectMap _:b46 .
+_:b46 rml:reference "value" .
 <#Person_knows_Person> a rml:TriplesMap ;
-	rml:logicalSource _:b45 ;
-	rml:subjectMap _:b47 ;
-	rml:predicateObjectMap _:b48 .
-_:b45 a rml:LogicalSource ;
-	rml:source _:b46 ;
+	rml:logicalSource _:b47 ;
+	rml:subjectMap _:b49 ;
+	rml:predicateObjectMap _:b50 .
+_:b47 a rml:LogicalSource ;
+	rml:source _:b48 ;
 	rml:referenceFormulation rml:SQL2008Query ;
 	rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_knows_Person\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Person\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" .
-_:b46 a rml:Source .
-_:b47 rml:reference "source" ;
+_:b48 a rml:Source .
+_:b49 rml:reference "source" ;
 	rml:termType rml:IRI .
-_:b48 rml:predicate <https://example.org/knows> ;
-	rml:objectMap _:b49 .
-_:b49 rml:reference "target" ;
+_:b50 rml:predicate <https://example.org/knows> ;
+	rml:objectMap _:b51 .
+_:b51 rml:reference "target" ;
 	rml:termType rml:IRI .
 <#Person_worksFor_Organization> a rml:TriplesMap ;
-	rml:logicalSource _:b50 ;
-	rml:subjectMap _:b52 ;
-	rml:predicateObjectMap _:b53 .
-_:b50 a rml:LogicalSource ;
-	rml:source _:b51 ;
+	rml:logicalSource _:b52 ;
+	rml:subjectMap _:b54 ;
+	rml:predicateObjectMap _:b55 .
+_:b52 a rml:LogicalSource ;
+	rml:source _:b53 ;
 	rml:referenceFormulation rml:SQL2008Query ;
 	rml:iterator "SELECT s.\"subject\" AS \"source\", d.\"subject\" AS \"target\" FROM \"Person_worksFor_Organization\" AS e JOIN \"Person\" AS s ON e.\"_graphArSrcIndex\" = s.\"_graphArVertexIndex\" JOIN \"Organization\" AS d ON e.\"_graphArDstIndex\" = d.\"_graphArVertexIndex\"" .
-_:b51 a rml:Source .
-_:b52 rml:reference "source" ;
+_:b53 a rml:Source .
+_:b54 rml:reference "source" ;
 	rml:termType rml:IRI .
-_:b53 rml:predicate <https://example.org/worksFor> ;
-	rml:objectMap _:b54 .
-_:b54 rml:reference "target" ;
+_:b55 rml:predicate <https://example.org/worksFor> ;
+	rml:objectMap _:b56 .
+_:b56 rml:reference "target" ;
 	rml:termType rml:IRI .
