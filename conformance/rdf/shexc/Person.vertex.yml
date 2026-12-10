@@ -25,6 +25,10 @@ property_groups:
         data_type: date
         is_primary: false
         is_nullable: true
+      - name: height
+        data_type: double
+        is_primary: false
+        is_nullable: true
       - name: homepage
         data_type: string
         is_primary: false

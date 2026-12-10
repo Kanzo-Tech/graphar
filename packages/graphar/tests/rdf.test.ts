@@ -79,6 +79,8 @@ describe.each([
       ],
       [{ object: literal('31', namedNode(`${XSD}integer`)) }, (l) => l.endsWith(` "31"^^<${XSD}integer>`)],
       [{ object: literal('Alice') }, (l) => l.endsWith(' "Alice"')],
+      // A double is matched by its value: bob's `1.80`, stored as a number, is `1.8E0` too.
+      [{ object: literal('1.8E0', namedNode(`${XSD}double`)) }, (l) => l.endsWith(` "1.8E0"^^<${XSD}double>`)],
       [{ predicate: ex('nothing') }, () => false],
     ];
     for (const [pattern, keep] of patterns) {

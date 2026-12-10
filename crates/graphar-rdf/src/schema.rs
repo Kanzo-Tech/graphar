@@ -111,6 +111,10 @@ pub enum Storage {
     Bool,
     /// `date`.
     Date,
+    /// `double`.
+    Double,
+    /// `float`.
+    Float,
     /// The user-defined `langString`.
     LangString,
 }
@@ -229,6 +233,8 @@ impl Storage {
             Self::Int32 => DataType::Int32,
             Self::Bool => DataType::Bool,
             Self::Date => DataType::Date,
+            Self::Double => DataType::Double,
+            Self::Float => DataType::Float,
             Self::LangString => DataType::UserDefined(LANG_STRING.to_owned()),
         }
     }

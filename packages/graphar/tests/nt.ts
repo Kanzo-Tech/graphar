@@ -11,8 +11,24 @@ import type { TestEngine } from './engine.js';
 
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 
+const XSD_DOUBLE = 'http://www.w3.org/2001/XMLSchema#double';
+
+/**
+ * A double's canonical form (XML Schema 1.1 Part 2 §3.3.5.2): the view writes the engine's text of
+ * a number (`1.8`), the oracle and the data the canonical (`1.8E0`) or any other (`1.80`), and RDF
+ * 1.1 Concepts §3.3 makes them one literal — so lines compare up to it, as the round trip promises.
+ */
+function canonicalDouble(text: string): string {
+  const v = text === 'INF' || text === '+INF' ? Infinity : text === '-INF' ? -Infinity : Number(text);
+  if (Number.isNaN(v)) return 'NaN';
+  if (!Number.isFinite(v)) return v > 0 ? 'INF' : '-INF';
+  if (v === 0) return Object.is(v, -0) ? '-0.0E0' : '0.0E0';
+  const [mantissa, exponent] = v.toExponential().split('e') as [string, string];
+  return `${mantissa.includes('.') ? mantissa : `${mantissa}.0`}E${Number(exponent)}`;
+}
+
 const literal = (value: string, datatype: string, language: string): string =>
-  `${JSON.stringify(value)}${language !== '' ? `@${language}` : datatype === XSD_STRING ? '' : `^^<${datatype}>`}`;
+  `${JSON.stringify(datatype === XSD_DOUBLE ? canonicalDouble(value) : value)}${language !== '' ? `@${language}` : datatype === XSD_STRING ? '' : `^^<${datatype}>`}`;
 
 const term = (t: Term): string => {
   if (t.termType === 'NamedNode') return `<${t.value}>`;

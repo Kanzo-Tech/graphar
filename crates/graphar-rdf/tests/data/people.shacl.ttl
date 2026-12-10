@@ -14,6 +14,7 @@ shape:Person a sh:NodeShape ;
                 sh:name "name" ; sh:description "What the person is called." ] ;
   sh:property [ sh:path schema:name ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
   sh:property [ sh:path ex:age ; sh:datatype xsd:integer ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:height ; sh:datatype xsd:double ; sh:maxCount 1 ] ;
   sh:property [ sh:path ex:born ; sh:datatype xsd:date ; sh:maxCount 1 ] ;
   sh:property [ sh:path ex:active ; sh:datatype xsd:boolean ; sh:maxCount 1 ] ;
   sh:property [ sh:path ex:nick ; sh:datatype rdf:langString ; sh:name "nickname"@en ] ;

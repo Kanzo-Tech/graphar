@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Int32Type, Int64Type};
+use arrow_array::types::{Float32Type, Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::DataType as Arrow;
 use graphar_info::{GraphInfo, VertexInfo};
@@ -342,10 +342,42 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
         Arrow::Int64 => each(&|i| array.as_primitive::<Int64Type>().value(i).to_string()),
         Arrow::Int32 => each(&|i| array.as_primitive::<Int32Type>().value(i).to_string()),
         Arrow::Boolean => each(&|i| array.as_boolean().value(i).to_string()),
+        Arrow::Float64 => each(&|i| canonical(array.as_primitive::<Float64Type>().value(i))),
+        Arrow::Float32 => {
+            each(&|i| canonical(f64::from(array.as_primitive::<Float32Type>().value(i))))
+        }
         // `YYYY-MM-DD`, Arrow's display of a date, which is `xsd:date`'s lexical form.
         Arrow::Date32 => {
             each(&|i| arrow_cast::display::array_value_to_string(array, i).unwrap_or_default())
         }
         other => return Err(Error::Invalid(format!("a column of {other}"))),
     })
+}
+
+/// XML Schema 1.1's canonical form of a double (§3.3.5.2), written out from its definition rather
+/// than shared with the writer: `INF`, `-INF`, `NaN`, else a mantissa with one non-zero digit before
+/// the point and at least one after, and the exponent with no `+` and no leading zero.
+fn canonical(v: f64) -> String {
+    if v.is_nan() {
+        return "NaN".to_owned();
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "INF" } else { "-INF" }.to_owned();
+    }
+    if v == 0.0 {
+        return if v.is_sign_negative() {
+            "-0.0E0"
+        } else {
+            "0.0E0"
+        }
+        .to_owned();
+    }
+    let text = format!("{v:E}");
+    let (mantissa, exponent) = text.split_once('E').expect("an exponent");
+    let mantissa = if mantissa.contains('.') {
+        mantissa.to_owned()
+    } else {
+        format!("{mantissa}.0")
+    };
+    format!("{mantissa}E{exponent}")
 }

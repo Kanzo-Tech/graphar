@@ -117,6 +117,8 @@ const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const RDF_TYPE = `${RDF}type`;
 const RDF_LANG_STRING = `${RDF}langString`;
 const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
+/** The datatypes graphar-rdf stores as `double` and `float`: a column of numbers, not of text. */
+const FLOATING = new Set(['http://www.w3.org/2001/XMLSchema#double', 'http://www.w3.org/2001/XMLSchema#float']);
 const DCT_CONFORMS_TO = 'http://purl.org/dc/terms/conformsTo';
 const SH = 'http://www.w3.org/ns/shacl#';
 const RDFS_LABEL = 'http://www.w3.org/2000/01/rdf-schema#label';
@@ -506,7 +508,14 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
       for (const o of m.objects) {
         if (predicate !== undefined && predicate.value !== o.predicate) continue;
         const datatype = datatypeOf(o);
-        const value = node(`q.${o.reference}`, o.termType);
+        const floating = datatype !== undefined && FLOATING.has(datatype);
+        // A double or float column is numbers: its text is the engine's (`1.8`, not the canonical
+        // `1.8E0`; RDF 1.1 Concepts §3.3 makes them one literal), save the three values XML Schema
+        // spells its own way, which DuckDB writes `inf`, `-inf` and `nan`.
+        const column = `q.${o.reference}`;
+        const value = floating
+          ? `CASE WHEN isnan(${column}) THEN 'NaN' WHEN isinf(${column}) THEN CASE WHEN ${column} > 0 THEN 'INF' ELSE '-INF' END ELSE ${text(column)} END`
+          : node(column, o.termType);
         const tag = o.language === undefined ? NULL : text(`q.${o.language}`);
         const filters = [...where, `q.${o.reference} IS NOT NULL`, ...(o.language === undefined ? [] : [`q.${o.language} IS NOT NULL`])];
         if (object !== undefined) {
@@ -516,7 +525,8 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
             if (o.termType !== 'Literal' || object.datatype.value !== datatype) continue;
             if (o.language !== undefined) filters.push(`lower(${tag}) = ${lit(object.language.toLowerCase())}`);
           }
-          filters.push(`${value} = ${lit(object.value)}`);
+          // A number is matched by its value, which every lexical form of it spells.
+          filters.push(floating ? `${column} = TRY_CAST(${lit(object.value)} AS DOUBLE)` : `${value} = ${lit(object.value)}`);
         }
         selects.push(
           `${row(s, lit(o.predicate), value, lit(o.termType), datatype === undefined ? NULL : lit(datatype), tag)} FROM ${from} AS q WHERE ${filters.join(' AND ')}`,
