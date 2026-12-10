@@ -1,6 +1,6 @@
 [package]
 name = "graphar-rdf-wasm"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 description = "graphar-rdf's writer for JavaScript: the wasm32 module `@kanzo-tech/graphar/write` loads."
 publish = false
 edition.workspace = true

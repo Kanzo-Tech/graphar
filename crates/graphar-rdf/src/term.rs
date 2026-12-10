@@ -21,17 +21,27 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 
 /// The column type that holds literals of `datatype`.
 ///
-/// Typed are the datatypes whose canonical lexical form a column's natural text is, in every SQL
-/// engine an RML processor reads through and in the tests' oracle: `xsd:integer` and `xsd:long`
-/// (`int64`), `xsd:int` (`int32`), `xsd:boolean` and `xsd:date` without a time zone. Everything
-/// else is kept as text with its datatype in the mapping: a float or a decimal has more than one
-/// text per value, and engines disagree on which one a cast writes.
+/// Typed are the datatypes a GraphAr column holds the value of: `xsd:integer` and `xsd:long`
+/// (`int64`), `xsd:int` (`int32`), `xsd:boolean`, `xsd:date` without a time zone, `xsd:double`
+/// (`double`) and `xsd:float` (`float`) — the two are IEEE 754 binary64 and binary32 (XML Schema
+/// 1.1 Part 2 §3.3.5, §3.3.4), which is what GraphAr's `double` and `float` are. A literal reads
+/// back in its canonical form ([`lexical_of`]), as an integer's does; a host that renders the
+/// column with its engine's text writes another lexical form of the same value, which RDF 1.1
+/// Concepts §3.3 makes the same literal. Everything else is kept as text with its datatype in the
+/// mapping: GraphAr has no decimal, and a date-time's time zone is not a column's.
+///
+/// Until 0.1.0-alpha.5 a float was text too, on the ground that engines disagree on which text a
+/// cast writes. That held a number no reader could chart, map or compare, to keep a lexical form no
+/// reader asked for; a reader that needs the producer's exact text is the one thing that would
+/// bring it back.
 pub(crate) fn storage_of(datatype: &str) -> Storage {
     match datatype.strip_prefix(XSD) {
         Some("integer" | "long") => Storage::Int64,
         Some("int") => Storage::Int32,
         Some("boolean") => Storage::Bool,
         Some("date") => Storage::Date,
+        Some("double") => Storage::Double,
+        Some("float") => Storage::Float,
         _ => Storage::String,
     }
 }
@@ -45,13 +55,16 @@ pub(crate) enum Value {
     Bool(bool),
     /// Days since 1970-01-01.
     Date(i32),
+    Double(f64),
+    Float(f32),
 }
 
 /// The value of `lexical` in a column of `storage`, if it is a lexical form of a value the column
-/// holds. A form that is not canonical (`+1`, `01`, `1` for `true`) is its value, and reads back
-/// in the canonical form: RDF 1.1 Concepts §3.3 makes the two literals denote one value, and the
-/// round trip is equality up to canonical lexical form. A date with a time zone, or outside years
-/// 0001 to 9999, and an integer out of the column's range are values no column here holds.
+/// holds. A form that is not canonical (`+1`, `01`, `1` for `true`, `1.5` for `1.5E0`) is its
+/// value, and reads back in the canonical form: RDF 1.1 Concepts §3.3 makes the two literals denote
+/// one value, and the round trip is equality up to canonical lexical form. A date with a time zone,
+/// or outside years 0001 to 9999, and an integer out of the column's range are values no column
+/// here holds.
 pub(crate) fn parse(storage: Storage, lexical: &str) -> Option<Value> {
     // Rust's integer parse takes XML Schema's `[+-]?[0-9]+` and nothing else.
     Some(match storage {
@@ -64,6 +77,8 @@ pub(crate) fn parse(storage: Storage, lexical: &str) -> Option<Value> {
             _ => return None,
         },
         Storage::Date => Value::Date(date(lexical)?),
+        Storage::Double => Value::Double(floating(lexical)?),
+        Storage::Float => Value::Float(floating(lexical)?),
     })
 }
 
@@ -75,6 +90,62 @@ pub(crate) fn lexical_of(value: &Value) -> String {
         Value::Int32(i) => i.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Date(days) => civil(*days),
+        Value::Double(v) => canonical_float(*v, format!("{v:E}")),
+        Value::Float(v) => canonical_float(f64::from(*v), format!("{v:E}")),
+    }
+}
+
+/// An `xsd:double` or `xsd:float` lexical form, XML Schema 1.1 Part 2 §3.3.5.1's
+/// `(\+|-)?([0-9]+(\.[0-9]*)?|\.[0-9]+)([Ee](\+|-)?[0-9]+)?|(\+|-)?INF|NaN`, as its value.
+/// Rust's parse takes that grammar's numbers and more — `inf`, `infinity` and `nan` in any case —
+/// so the form is checked against the grammar first.
+fn floating<F: std::str::FromStr + From<f32>>(text: &str) -> Option<F> {
+    match text {
+        "INF" | "+INF" => return Some(F::from(f32::INFINITY)),
+        "-INF" => return Some(F::from(f32::NEG_INFINITY)),
+        "NaN" => return Some(F::from(f32::NAN)),
+        _ => {}
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = unsigned
+        .split_once(['e', 'E'])
+        .map_or((unsigned, None), |(m, e)| (m, Some(e)));
+    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    let mantissa_ok = match mantissa.split_once('.') {
+        Some((whole, fraction)) => {
+            digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty())
+        }
+        None => !mantissa.is_empty() && digits(mantissa),
+    };
+    let exponent_ok = exponent.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && digits(e)
+    });
+    if !(mantissa_ok && exponent_ok) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// XML Schema 1.1 Part 2's canonical mapping of a double or float (§3.3.5.2, §3.3.4.2): `INF`,
+/// `-INF`, `NaN`, `0.0E0` (`-0.0E0` for negative zero), else one non-zero digit before the point,
+/// at least one after it, and the shortest exponent — `1.5E0`, `1.0E2`, `-2.5E-3`. `scientific` is
+/// Rust's `{:E}` of the value at its own width, which is already the shortest digits that read back
+/// as it; only the `.0` of a whole mantissa is added.
+fn canonical_float(value: f64, scientific: String) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "INF" } else { "-INF" }.to_owned();
+    }
+    let (mantissa, exponent) = scientific
+        .split_once('E')
+        .expect("`{:E}` writes an exponent");
+    if mantissa.contains('.') {
+        scientific
+    } else {
+        format!("{mantissa}.0E{exponent}")
     }
 }
 
@@ -166,6 +237,45 @@ mod tests {
             "2024-1-01",
         ] {
             assert_eq!(parse(Storage::Date, not), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn a_double_is_its_value_and_reads_back_canonical() {
+        for (form, canonical) in [
+            ("1.5", "1.5E0"),
+            ("1.5E0", "1.5E0"),
+            ("100", "1.0E2"),
+            ("+100.", "1.0E2"),
+            (".25", "2.5E-1"),
+            ("-0.0025e0", "-2.5E-3"),
+            ("0", "0.0E0"),
+            ("-0", "-0.0E0"),
+            ("40.639751", "4.0639751E1"),
+            ("INF", "INF"),
+            ("+INF", "INF"),
+            ("-INF", "-INF"),
+            ("NaN", "NaN"),
+        ] {
+            let value = parse(Storage::Double, form).expect(form);
+            assert_eq!(lexical_of(&value), canonical, "{form}");
+        }
+        // Shortest digits at the float's own width, not the double's it widens to.
+        let tenth = parse(Storage::Float, "0.1").expect("a float");
+        assert_eq!(lexical_of(&tenth), "1.0E-1");
+        for not in [
+            "", ".", "1e", "e5", "1.5.0", " 1", "inf", "Infinity", "nan", "-NaN", "0x10", "1_0",
+        ] {
+            assert_eq!(parse(Storage::Double, not), None, "{not}");
+        }
+        // The canonical form is a lexical form of the value it came from.
+        for v in [1.5, 1e300, -7.0e-310, 123_456.789] {
+            let back = lexical_of(&Value::Double(v));
+            assert_eq!(
+                parse(Storage::Double, &back),
+                Some(Value::Double(v)),
+                "{back}"
+            );
         }
     }
 

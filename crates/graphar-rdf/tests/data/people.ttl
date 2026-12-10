@@ -5,7 +5,7 @@
 
 ex:alice a ex:Person ;
   foaf:name "Alice" ; schema:name "Alice Liddell" ;
-  ex:age 30 ; ex:born "1990-05-01"^^xsd:date ; ex:active true ;
+  ex:age 30 ; ex:height 1.68E0 ; ex:born "1990-05-01"^^xsd:date ; ex:active true ;
   ex:nick "Al"@en, "Ali"@es ; ex:motto "Curiouser"@en ;
   ex:homepage <https://alice.example> ;
   ex:knows ex:bob, ex:carol ;
@@ -15,6 +15,7 @@ ex:alice a ex:Person ;
 ex:bob a ex:Person ;
   foaf:name "Bob" ;
   ex:age "031"^^xsd:integer ;
+  ex:height "1.80"^^xsd:double ;
   ex:born "1985-11-01"^^xsd:date ;
   ex:active "0"^^xsd:boolean ;
   ex:knows ex:alice .

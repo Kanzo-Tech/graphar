@@ -27,6 +27,8 @@
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#string" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/age", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#integer" } },
+            { "type": "TripleConstraint", "predicate": "https://example.org/height", "min": 0,
+              "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#double" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/born", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#date" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/active", "min": 0,

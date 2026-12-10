@@ -38,15 +38,17 @@ fn set(triples: impl IntoIterator<Item = Triple>) -> BTreeSet<String> {
     triples.into_iter().map(|t| t.to_string()).collect()
 }
 
-/// `people.ttl` as it reads back: bob's age and `active` in their canonical forms.
+/// `people.ttl` as it reads back: bob's age, height and `active` in their canonical forms.
 fn canonical() -> BTreeSet<String> {
     set(people())
         .into_iter()
         .map(|t| {
-            t.replace(r#""031"^^"#, r#""31"^^"#).replace(
-                r#""0"^^<http://www.w3.org/2001/XMLSchema#boolean>"#,
-                r#""false"^^<http://www.w3.org/2001/XMLSchema#boolean>"#,
-            )
+            t.replace(r#""031"^^"#, r#""31"^^"#)
+                .replace(
+                    r#""0"^^<http://www.w3.org/2001/XMLSchema#boolean>"#,
+                    r#""false"^^<http://www.w3.org/2001/XMLSchema#boolean>"#,
+                )
+                .replace(r#""1.80"^^"#, r#""1.8E0"^^"#)
         })
         .collect()
 }

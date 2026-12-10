@@ -4,8 +4,8 @@
 
 Loads every vertex and edge table of the graph into DuckDB (and, with --pg, PostgreSQL), runs the
 graph's mapping.ttl (RML-Core) through Morph-KGC on each and through RMLMapper on PostgreSQL, and compares each output with the
-expected triples as RDF graphs (a simple literal as xsd:string, and an integer or
-boolean literal in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
+expected triples as RDF graphs (a simple literal as xsd:string, and an integer, boolean, double
+or float literal in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
 
 The mapping is run **as written**, but for three defects of Morph-KGC 2.10 that no mapping can
 avoid, each a rewrite here (findings F6 to F8 of the run over fossil's programs, 2026-10-19):
@@ -49,6 +49,7 @@ rdflib.NORMALIZE_LITERALS = False
 XSD = "http://www.w3.org/2001/XMLSchema#"
 INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
+FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 
@@ -62,8 +63,30 @@ def canon(g):
             o = Literal(str(int(str(o))), datatype=o.datatype)
         elif isinstance(o, Literal) and o.datatype == XSD_BOOLEAN:
             o = Literal({"1": "true", "0": "false"}.get(str(o), str(o)), datatype=o.datatype)
+        elif isinstance(o, Literal) and o.datatype in FLOATS:
+            o = Literal(canonical_float(str(o)), datatype=o.datatype)
         out.add((s, p, o))
     return out
+
+
+def canonical_float(text):
+    """XML Schema 1.1's canonical form of a double (§3.3.5.2): INF, -INF, NaN, else one non-zero
+    digit, a point, at least one digit, and the shortest exponent (`1.8E0`, `1.0E2`). A text that is
+    no number is kept as written, for the comparison to report."""
+    from decimal import Decimal
+
+    special = {"INF": "INF", "+INF": "INF", "-INF": "-INF", "NaN": "NaN", "inf": "INF", "-inf": "-INF", "nan": "NaN"}
+    if text in special:
+        return special[text]
+    try:
+        v = float(text)
+    except ValueError:
+        return text
+    if v == 0:
+        return "-0.0E0" if str(v).startswith("-") else "0.0E0"
+    sign, digits, exponent = Decimal(repr(v)).normalize().as_tuple()
+    shown = "".join(map(str, digits))
+    return f"{'-' if sign else ''}{shown[0]}.{shown[1:] or '0'}E{len(digits) + exponent - 1}"
 
 
 def parse(path, fmt=None):
@@ -91,7 +114,15 @@ def load_duckdb(graph, path):
     return con
 
 
-PGTYPE = {"VARCHAR": "text", "BIGINT": "bigint", "INTEGER": "integer", "DATE": "date", "BOOLEAN": "boolean"}
+PGTYPE = {
+    "VARCHAR": "text",
+    "BIGINT": "bigint",
+    "INTEGER": "integer",
+    "DATE": "date",
+    "BOOLEAN": "boolean",
+    "DOUBLE": "double precision",
+    "FLOAT": "real",
+}
 
 
 def pgtype(t):
