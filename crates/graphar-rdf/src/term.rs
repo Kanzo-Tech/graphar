@@ -30,7 +30,7 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 /// Concepts §3.3 makes the same literal. Everything else is kept as text with its datatype in the
 /// mapping: GraphAr has no decimal, and a date-time's time zone is not a column's.
 ///
-/// Until 0.1.0-alpha.4 a float was text too, on the ground that engines disagree on which text a
+/// Until 0.1.0-alpha.5 a float was text too, on the ground that engines disagree on which text a
 /// cast writes. That held a number no reader could chart, map or compare, to keep a lexical form no
 /// reader asked for; a reader that needs the producer's exact text is the one thing that would
 /// bring it back.
