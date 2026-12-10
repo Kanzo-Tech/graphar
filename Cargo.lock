@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-info"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-parquet"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-rdf"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "graphar-rdf-wasm"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "async-trait",
  "futures-util",
