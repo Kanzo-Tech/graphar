@@ -6,9 +6,12 @@
 use futures::TryStreamExt;
 use futures::executor::block_on;
 use graphar_rdf::shapes::{self, Shapes};
-use graphar_rdf::{Error, Options, RDF_TYPE, Subject, read, write};
+use graphar_rdf::{Error, Options, RDF_TYPE, Subject, write};
+
+mod oracle;
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
+use oracle::read;
 use oxrdf::Triple;
 use oxttl::TurtleParser;
 use std::collections::BTreeSet;

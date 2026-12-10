@@ -1,4 +1,4 @@
-//! Statement R: the triples [`graphar_rdf::read`] reads from a written graph are the triples
+//! Statement R: the triples the oracle (`oracle::read`) reads from a written graph are the triples
 //! [`graphar_rdf::write`] was given, up to canonical lexical form, each subject typed as its producer
 //! says (a map of each subject's type), in any order of subjects; and a graph that does not
 //! conform, or a subject that comes twice, is refused, and no graph committed.
@@ -9,11 +9,12 @@ use futures::executor::block_on;
 use std::collections::HashMap;
 
 use graphar_rdf::shapes::Shapes;
-use graphar_rdf::{
-    Cardinality, Error, MAPPING_FILE, Object, Options, Subject, read, shapes, write,
-};
+use graphar_rdf::{Cardinality, Error, MAPPING_FILE, Object, Options, Subject, shapes, write};
+
+mod oracle;
 use object_store::ObjectStore;
 use object_store::{memory::InMemory, path::Path};
+use oracle::read;
 use oxrdf::Triple;
 use oxttl::{NTriplesParser, TurtleParser};
 

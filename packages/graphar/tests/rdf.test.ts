@@ -1,7 +1,8 @@
 /**
  * `conformance/rdf`, the graphs `graphar-rdf`'s example writes from
  * `crates/graphar-rdf/tests/data/people.ttl` and each of its three shape documents, attached to a
- * native DuckDB and read back as RDF.
+ * native DuckDB and read back as RDF, and compared with the `expected.nt` beside each: the triples
+ * graphar-rdf's oracle reads from the same files, with no SQL in the way.
  */
 
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -45,13 +46,9 @@ const term = (t: Term): string => {
 };
 const line = (q: Quad) => `${term(q.subject)} ${term(q.predicate)} ${term(q.object)}`;
 
-/** `people.ttl` as it reads back: bob's age and `active` in their canonical forms. */
-const canonical = async (): Promise<string[]> =>
-  new Parser()
-    .parse(await readFile(join(DATA, 'people.ttl'), 'utf8'))
-    .map(line)
-    .map((l) => l.replace(`"031"^^<${XSD}integer>`, `"31"^^<${XSD}integer>`).replace(`"0"^^<${XSD}boolean>`, `"false"^^<${XSD}boolean>`))
-    .sort();
+/** The oracle's triples of the graph in `dir`: its `expected.nt`. */
+const expectedOf = async (dir: string): Promise<string[]> =>
+  new Parser({ format: 'N-Triples' }).parse(await readFile(join(dir, 'expected.nt'), 'utf8')).map(line).sort();
 
 const all = async (r: Rdf, pattern?: TriplePattern): Promise<string[]> => {
   const out: string[] = [];
@@ -68,8 +65,8 @@ describe.each([
   const g = await attach(e, `rdf_${syntax}`, under(join(RDF, syntax)), { entry });
   const r = g.rdf!;
 
-  it('reads back every triple it was written from, in canonical form', async () => {
-    const expected = await canonical();
+  it('reads exactly the triples the oracle reads', async () => {
+    const expected = await expectedOf(join(RDF, syntax));
     const got = await all(r);
     expect(got).toEqual(expected);
     expect(new Set(got).size).toBe(got.length);

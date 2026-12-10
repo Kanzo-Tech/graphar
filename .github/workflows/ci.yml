@@ -54,7 +54,8 @@ jobs:
         run: cargo test -p graphar-parquet --locked --test testing_data -- --ignored
       # conformance/{sample,user_defined} are what the C++ reader below and @kanzo-tech/graphar's tests
       # open, and conformance/rdf what attach's RDF tests open: exactly what the writers write
-      # today, the RDF graphs from people.ttl and each of its three shape documents.
+      # today, the RDF graphs from people.ttl and each of its three shape documents, each with the
+      # oracle's expected.nt beside it.
       - name: conformance graphs are the writer's
         run: |
           rm -rf conformance/sample conformance/user_defined conformance/rdf
@@ -95,7 +96,7 @@ jobs:
         run: |
           d=crates/graphar-rdf/tests/data
           cargo run -q -p graphar-rdf --example write --locked -- $d/people.shacl.ttl $d/people.ttl $d/people.labels people 2
-          python3 -I conformance/rml/run.py people $d/people.ttl \
+          python3 -I conformance/rml/run.py people people/expected.nt \
             --pg "host=127.0.0.1 port=5432 user=postgres password=postgres" --rmlmapper rmlmapper.jar
       # AlgeMapLoom is not on crates.io: its translator is built at a pinned commit, on its own
       # toolchain.

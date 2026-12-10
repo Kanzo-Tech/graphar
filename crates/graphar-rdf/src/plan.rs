@@ -1,6 +1,6 @@
 //! The RDF reading of a [`Schema`] as a plan in the mapping algebra of Min Oo and Hartig ("An
 //! Algebraic Foundation for Knowledge Graph Construction", ESWC 2025; extended version
-//! arXiv:2503.10385). [`read()`](crate::read()) evaluates it, and `mapping.ttl` (RML-Core) is its
+//! arXiv:2503.10385). The tests' oracle (`tests/oracle`) evaluates it, and `mapping.ttl` (RML-Core) is its
 //! serialization, so the two cannot disagree.
 //!
 //! **A plan is in the algebra's normal form**: a union of branches, each
