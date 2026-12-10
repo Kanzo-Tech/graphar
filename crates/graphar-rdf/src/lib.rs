@@ -21,11 +21,13 @@
 //!   mapping, then the shape document as it was read, then the information files.
 //! - [`read()`] is the plan evaluated over the written tables, natively: the triples it reads are
 //!   the triples [`write()`] was given, up to the canonical lexical form of a literal
-//!   (**Statement R**). The same holds through a processor that runs the mapping on the tables;
-//!   `conformance/rml` runs Morph-KGC and RMLMapper on it, and checks that AlgeMapLoom translates
+//!   (**Statement R**). The same holds through a processor that runs the mapping on the tables, up
+//!   to the relabelling of blank nodes (RDF graph isomorphism); `conformance/rml` runs Morph-KGC
+//!   and RMLMapper on it, and checks that AlgeMapLoom translates
 //!   `mapping.ttl` into the same plan.
 //!
-//! **Closed.** Only a conforming graph is written: every subject an IRI of exactly one type,
+//! **Closed.** Only a conforming graph is written: every subject of exactly one type, an IRI, or a
+//! blank node when the type's shape has the node kind blank node ([`VertexType::blank`]),
 //! every triple a value of one of its type's columns, the class its shape fixes, or an edge to a row of
 //! the destination type, no single-valued column with two values, and no subject with fewer values
 //! than its shape requires. Anything else is refused with the triple and the reason

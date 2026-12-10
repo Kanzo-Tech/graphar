@@ -37,6 +37,9 @@ pub struct VertexType {
     /// ([`crate::shapes`]): every row validates against it, and the mapping says so of the type's
     /// triples map (`dct:conformsTo`). `None` for a schema a host builds.
     pub shape: Option<String>,
+    /// Whether its subjects are blank nodes, not IRIs: a shape whose node kind is blank node. A
+    /// table holds one or the other, and `subject` holds the IRI or the blank node's label.
+    pub blank: bool,
     /// The columns beside `subject`, in table order.
     pub columns: Vec<Column>,
 }
@@ -62,6 +65,8 @@ pub struct Column {
 pub enum Object {
     /// IRIs, as text.
     Iri,
+    /// Blank nodes, as their labels.
+    BlankNode,
     /// Language-tagged strings: `STRUCT<value, lang>`, GraphAr's user-defined `langString`.
     LangString,
     /// Literals of this datatype, stored as [`Storage`] says.
@@ -206,7 +211,7 @@ impl Column {
     #[must_use]
     pub fn storage(&self) -> Storage {
         match &self.object {
-            Object::Iri => Storage::String,
+            Object::Iri | Object::BlankNode => Storage::String,
             Object::LangString => Storage::LangString,
             Object::Literal(dt) if dt == RDF_LANG_STRING => Storage::LangString,
             Object::Literal(dt) => storage_of(dt),

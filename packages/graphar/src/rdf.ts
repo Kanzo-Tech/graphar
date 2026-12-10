@@ -58,8 +58,8 @@ export interface TriplePattern {
 
 /**
  * The columns of {@link Rdf.match}: the subject's IRI, the predicate's, the object's IRI or
- * lexical form, the object's term type (`IRI` or `Literal`), a literal's datatype, and a
- * language-tagged string's tag.
+ * lexical form, the object's term type (`IRI`, `BlankNode` or `Literal`), a literal's datatype,
+ * and a language-tagged string's tag. A blank node is `_:label`, which no IRI is.
  */
 export const TRIPLE_COLUMNS = ['subject', 'predicate', 'object', 'term_type', 'datatype', 'language'] as const;
 
@@ -100,13 +100,16 @@ export interface RdfEdgeType extends EdgeType, Labelled {
 export interface RdfProperty extends Property, Labelled {
   /** The predicate; absent for the subject's own column. */
   readonly iri?: string;
-  readonly termType: 'IRI' | 'Literal';
+  readonly termType: TermType;
   /**
    * A literal's datatype: `rdf:langString` for a language-tagged string, whose tag each value
    * carries (the column's `lang` field).
    */
   readonly datatype?: string;
 }
+
+/** What a term map makes: `rml:IRI`, `rml:BlankNode` or `rml:Literal`. */
+export type TermType = 'IRI' | 'BlankNode' | 'Literal';
 
 const RML = 'http://w3id.org/rml/';
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
@@ -125,7 +128,7 @@ interface ObjectMap {
   readonly predicate: string;
   /** The column, as the mapping writes it: a plain or a delimited SQL identifier. */
   readonly reference: string;
-  readonly termType: 'IRI' | 'Literal';
+  readonly termType: TermType;
   readonly datatype?: string;
   /** The column of the language tag. */
   readonly language?: string;
@@ -138,6 +141,8 @@ interface TriplesMap {
   /** The relation, as SQL: a table name or a query. */
   readonly source: { readonly table: string } | { readonly query: string };
   readonly subject: string;
+  /** What the subject map makes: an IRI, or a blank node. */
+  readonly subjectType: 'IRI' | 'BlankNode';
   readonly classes: readonly string[];
   readonly shape?: string;
   readonly objects: readonly ObjectMap[];
@@ -200,10 +205,11 @@ function triplesMaps(text: string): TriplesMap[] {
     if (!IDENTIFIER.test(r)) throw unsupported(`${at}: the reference \`${r}\` is not a column name`);
     return r;
   };
-  const termType = (term: Quad_Object | undefined, at: string): 'IRI' | 'Literal' | undefined => {
+  const termType = (term: Quad_Object | undefined, at: string): TermType | undefined => {
     if (term === undefined) return undefined;
     const t = iri(term, at);
     if (t === `${RML}IRI`) return 'IRI';
+    if (t === `${RML}BlankNode`) return 'BlankNode';
     if (t === `${RML}Literal`) return 'Literal';
     throw unsupported(`${at}: the term type <${t}>`);
   };
@@ -234,7 +240,8 @@ function triplesMaps(text: string): TriplesMap[] {
     }
 
     const subject = fields(one(map, `${RML}subjectMap`, at), `${at} subject map`, [`${RML}reference`, `${RML}termType`, `${RML}class`]);
-    if (termType(optional(subject, `${RML}termType`, at), `${at} subject map`) === 'Literal') throw invalid(`${at}: a literal subject`);
+    const subjectType = termType(optional(subject, `${RML}termType`, at), `${at} subject map`) ?? 'IRI';
+    if (subjectType === 'Literal') throw invalid(`${at}: a literal subject`);
     const objects = (map.get(`${RML}predicateObjectMap`) ?? []).map((pom): ObjectMap => {
       const p = fields(pom, `${at} predicate-object map`, [`${RML}predicate`, `${RML}objectMap`]);
       const predicate = iri(one(p, `${RML}predicate`, at), `${at} predicate`);
@@ -244,7 +251,7 @@ function triplesMaps(text: string): TriplesMap[] {
       const languageMap = optional(om, `${RML}languageMap`, where);
       // RML-Core: an object map with a reference makes a literal unless its term type says otherwise.
       const type = termType(optional(om, `${RML}termType`, where), where) ?? 'Literal';
-      if (type === 'IRI' && (datatype !== undefined || languageMap !== undefined)) throw invalid(`${where}: an IRI with a datatype or a language`);
+      if (type !== 'Literal' && (datatype !== undefined || languageMap !== undefined)) throw invalid(`${where}: a node with a datatype or a language`);
       if (datatype !== undefined && languageMap !== undefined) throw invalid(`${where}: a datatype and a language`);
       const language =
         languageMap === undefined ? undefined : reference(one(fields(languageMap, `${where} language map`, [`${RML}reference`]), `${RML}reference`, where), where);
@@ -261,6 +268,7 @@ function triplesMaps(text: string): TriplesMap[] {
       name,
       source: relation,
       subject: reference(one(subject, `${RML}reference`, at), `${at} subject map`),
+      subjectType,
       classes: (subject.get(`${RML}class`) ?? []).map((c) => iri(c, `${at} class`)),
       ...(shape === undefined ? {} : { shape: iri(shape, `${at} shape`) }),
       objects,
@@ -414,7 +422,7 @@ export async function rdfOf(
 
 /** A literal's datatype as {@link TRIPLE_COLUMNS} gives it: a tagged string's is `rdf:langString`. */
 const datatypeOf = (o: ObjectMap): string | undefined =>
-  o.termType === 'IRI' ? undefined : o.language !== undefined ? RDF_LANG_STRING : (o.datatype ?? XSD_STRING);
+  o.termType !== 'Literal' ? undefined : o.language !== undefined ? RDF_LANG_STRING : (o.datatype ?? XSD_STRING);
 
 /** The {@link Rdf} of an attached graph and its triples maps. */
 function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: Labels, mapping: string, shapes: Shapes | undefined): Rdf {
@@ -435,13 +443,15 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
     }
     if (own !== undefined && own.classes.length > 1) throw unsupported(`<#${v.type}>: more than one class`);
     const shape = own?.shape;
-    const subjects = new Set(maps.filter((m) => m.name[0] === v.type && (m.name.length === 2 || m === own)).map((m) => named(m.subject)));
+    const reading = maps.filter((m) => m.name[0] === v.type && (m.name.length === 2 || m === own));
+    const subjects = new Set(reading.map((m) => named(m.subject)));
+    const subjectType = reading[0]?.subjectType ?? 'IRI';
     const properties = v.properties.map((p): RdfProperty => {
       const column = byName.get(key([v.type, p.name]));
       if (column !== undefined && column.objects.length !== 1) throw unsupported(`<#${v.type}/${p.name}>: more than one predicate-object map`);
       const object = column === undefined ? own?.objects.find((o) => named(o.reference) === p.name) : column.objects[0];
       if (object === undefined) {
-        if (subjects.has(p.name)) return { ...p, termType: 'IRI' };
+        if (subjects.has(p.name)) return { ...p, termType: subjectType };
         throw invalid(`no triples map reads \`${v.type}\`.\`${p.name}\``);
       }
       const datatype = datatypeOf(object);
@@ -480,7 +490,9 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
     const selects: string[] = [];
     for (const m of maps) {
       const from = 'table' in m.source ? m.source.table : `(${m.source.query})`;
-      const s = text(`q.${m.subject}`);
+      // A blank node reads as `_:label`: the column holds its label, and no IRI begins `_:`.
+      const node = (sql: string, type: TermType) => (type === 'BlankNode' ? `'_:' || ${text(sql)}` : text(sql));
+      const s = node(`q.${m.subject}`, m.subjectType);
       const where = [`q.${m.subject} IS NOT NULL`, ...(subject === undefined ? [] : [`${s} = ${lit(subject.value)}`])];
       // A class is a constant object: the pattern decides at once whether the map makes it.
       if (predicate === undefined || predicate.value === RDF_TYPE) {
@@ -492,7 +504,7 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
       for (const o of m.objects) {
         if (predicate !== undefined && predicate.value !== o.predicate) continue;
         const datatype = datatypeOf(o);
-        const value = text(`q.${o.reference}`);
+        const value = node(`q.${o.reference}`, o.termType);
         const tag = o.language === undefined ? NULL : text(`q.${o.language}`);
         const filters = [...where, `q.${o.reference} IS NOT NULL`, ...(o.language === undefined ? [] : [`q.${o.language} IS NOT NULL`])];
         if (object !== undefined) {
@@ -526,9 +538,10 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
       throw new GraphArError('engine', `the triples did not read: ${sql.slice(0, 200)}`, { cause });
     }
     const [s, p, o, t, d, l] = TRIPLE_COLUMNS.map((c) => answer.getChild(c));
-    const { namedNode, literal, quad } = DataFactory;
+    const { namedNode, blankNode, literal, quad } = DataFactory;
     const nodes = new Map<string, NamedNode>();
     const node = (iri: string) => nodes.get(iri) ?? (nodes.set(iri, namedNode(iri)), nodes.get(iri)!);
+    const subject = (text: string) => (text.startsWith('_:') ? blankNode(text.slice(2)) : node(text));
     for (let i = 0; i < answer.numRows; i++) {
       const value = String(o!.get(i));
       const datatype = d!.get(i);
@@ -536,12 +549,14 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
       const term =
         t!.get(i) === 'IRI'
           ? node(value)
-          : language !== null && language !== undefined
+          : t!.get(i) === 'BlankNode'
+            ? blankNode(value.slice(2))
+            : language !== null && language !== undefined
             ? literal(value, String(language))
             : datatype === XSD_STRING
               ? literal(value)
               : literal(value, node(String(datatype)));
-      yield quad(node(String(s!.get(i))), node(String(p!.get(i))), term);
+      yield quad(subject(String(s!.get(i))), node(String(p!.get(i))), term);
     }
   }
   return { vertexTypes, edgeTypes, match, triples, mapping, ...(shapes === undefined ? {} : { shapes }) };

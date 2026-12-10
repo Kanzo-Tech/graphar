@@ -1,8 +1,23 @@
 //! How a literal is stored: the column type of each datatype, the value a lexical form is, and
 //! the canonical lexical form a stored value gives back.
 
+use oxrdf::Term;
+
 use crate::XSD;
 use crate::schema::Storage;
+
+/// **A node as it is stored**: an IRI as itself, a blank node as its label, as given — the graph
+/// is one document, and its producer's labels already name one node each, which HDT's dictionary
+/// relies on too (Fernández et al., JWS 2013). The two never meet: an IRI has a scheme and a `:`
+/// (RFC 3987 §2.2), a label never has one (Turtle's `BLANK_NODE_LABEL`), and the type of a table
+/// or column says which it holds. `None` for a literal.
+pub(crate) fn node(term: &Term) -> Option<String> {
+    match term {
+        Term::NamedNode(n) => Some(n.as_str().to_owned()),
+        Term::BlankNode(b) => Some(b.as_str().to_owned()),
+        _ => None,
+    }
+}
 
 /// The column type that holds literals of `datatype`.
 ///

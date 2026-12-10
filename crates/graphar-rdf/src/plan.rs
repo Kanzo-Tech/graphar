@@ -95,6 +95,8 @@ pub enum Source {
 pub enum Expr {
     /// `toIRI(a)`.
     Iri(String),
+    /// `toBNode(a)`: the blank node labelled `a`.
+    BlankNode(String),
     /// `toLiteral(a, datatype)`; no datatype is a simple literal, `xsd:string`.
     Literal {
         /// The attribute.
@@ -116,7 +118,7 @@ impl Expr {
     #[must_use]
     pub fn attributes(&self) -> Vec<&str> {
         match self {
-            Self::Iri(a) | Self::Literal { attribute: a, .. } => vec![a],
+            Self::Iri(a) | Self::BlankNode(a) | Self::Literal { attribute: a, .. } => vec![a],
             Self::LangLiteral { value, lang } => vec![value, lang],
         }
     }
@@ -130,7 +132,11 @@ impl Expr {
 /// What [`Schema::check`] refuses.
 pub fn plan(schema: &Schema) -> Result<Plan, Error> {
     schema.check()?;
-    let subject = |a: &str| Expr::Iri(a.to_owned());
+    // A node of a vertex type: a blank node when its shape's node kind is blank node.
+    let subject = |label: &str, a: &str| match schema.vertex(label) {
+        Some(v) if v.blank => Expr::BlankNode(a.to_owned()),
+        _ => Expr::Iri(a.to_owned()),
+    };
     let mut maps = Vec::new();
     for v in &schema.vertices {
         let scalars: Vec<(String, Expr)> = v
@@ -146,7 +152,7 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
                 source: Source::Table {
                     table: v.label.clone(),
                 },
-                subject: subject(SUBJECT),
+                subject: subject(&v.label, SUBJECT),
                 classes: v.class.iter().cloned().collect(),
                 objects: scalars,
             });
@@ -169,7 +175,7 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
                 name: format!("{}/{}", v.label, c.name),
                 shape: None,
                 source,
-                subject: subject(SUBJECT),
+                subject: subject(&v.label, SUBJECT),
                 classes: Vec::new(),
                 objects: vec![(c.predicate.clone(), object(&c.object, "value"))],
             });
@@ -184,9 +190,9 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
                 source: e.source.clone(),
                 destination: e.destination.clone(),
             },
-            subject: subject("source"),
+            subject: subject(&e.source, "source"),
             classes: Vec::new(),
-            objects: vec![(e.predicate.clone(), subject("target"))],
+            objects: vec![(e.predicate.clone(), subject(&e.destination, "target"))],
         });
     }
     Ok(Plan { maps })
@@ -200,6 +206,7 @@ fn object(kind: &Object, attribute: &str) -> Expr {
     };
     match kind {
         Object::Iri => Expr::Iri(attribute.to_owned()),
+        Object::BlankNode => Expr::BlankNode(attribute.to_owned()),
         Object::LangString => tagged(),
         Object::Literal(dt) if dt == RDF_LANG_STRING => tagged(),
         // A simple literal is `xsd:string` (RDF 1.1), and a column's natural datatype for text.
@@ -264,6 +271,7 @@ impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Iri(a) => write!(f, "toIRI({a})"),
+            Self::BlankNode(a) => write!(f, "toBNode({a})"),
             Self::Literal {
                 attribute,
                 datatype: None,

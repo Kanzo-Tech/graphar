@@ -11,7 +11,7 @@ use graphar_parquet::{
     DST_INDEX_COL, SRC_INDEX_COL, paths, read_adj_list_chunk, read_count, read_vertex_chunk,
 };
 use object_store::{ObjectStore, path::Path};
-use oxrdf::{Literal, NamedNode, Term, Triple};
+use oxrdf::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 
 use crate::plan::{Expr, Source, plan};
 use crate::schema::{Error, Schema};
@@ -47,8 +47,10 @@ pub async fn read(
             .map(|(p, o)| Ok((iri(p)?, o)))
             .collect::<Result<Vec<_>, Error>>()?;
         for row in 0..rows.len {
-            let Some(Term::NamedNode(s)) = rows.term(&m.subject, row)? else {
-                continue;
+            let s: NamedOrBlankNode = match rows.term(&m.subject, row)? {
+                Some(Term::NamedNode(s)) => s.into(),
+                Some(Term::BlankNode(s)) => s.into(),
+                _ => continue,
             };
             for c in &classes {
                 out.push(Triple::new(s.clone(), rdf_type.clone(), c.clone()));
@@ -84,6 +86,12 @@ impl Rows {
         Ok(match e {
             Expr::Iri(a) => match self.get(a, row)? {
                 Some(t) => Some(Term::from(iri(t)?)),
+                None => None,
+            },
+            Expr::BlankNode(a) => match self.get(a, row)? {
+                Some(t) => Some(Term::from(BlankNode::new(t).map_err(|_| {
+                    Error::Invalid(format!("`{t}` is not a blank node label"))
+                })?)),
                 None => None,
             },
             Expr::Literal {

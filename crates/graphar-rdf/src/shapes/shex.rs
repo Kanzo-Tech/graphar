@@ -42,12 +42,25 @@ fn shapes(shex: &ShEx) -> Result<Vec<Shape>, Error> {
         .iter()
         .filter_map(|decl| {
             let id = label(&decl.id, &prefixes)?;
-            let ShapeExpr::Shape(shape) = &decl.shape_expr else {
-                return None;
-            };
-            Some((id, shape))
+            match &decl.shape_expr {
+                ShapeExpr::Shape(shape) => Some((id, None, shape)),
+                // `<S> BNODE { … }`: a node kind beside the shape.
+                ShapeExpr::ShapeAnd { shape_exprs } => match &shape_exprs[..] {
+                    [kind, shape] => match (&kind.se, &shape.se) {
+                        (ShapeExpr::NodeConstraint(nc), ShapeExpr::Shape(shape)) => {
+                            Some((id, nc.node_kind(), shape))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
         })
-        .map(|(id, shape)| {
+        .map(|(id, kind, shape)| {
+            if kind == Some(NodeKind::NonLiteral) {
+                return Err(super::both(&id, None));
+            }
             let mut constraints = Vec::new();
             if let Some(e) = &shape.expression {
                 flatten(&e.te, &mut constraints);
@@ -109,6 +122,10 @@ fn shapes(shex: &ShEx) -> Result<Vec<Shape>, Error> {
                             }
                             (Some(dt), _) => Target::Column(Object::Literal(dt)),
                             (None, Some(NodeKind::Iri)) => Target::Column(Object::Iri),
+                            (None, Some(NodeKind::BNode)) => Target::Column(Object::BlankNode),
+                            (None, Some(NodeKind::NonLiteral)) => {
+                                return Err(super::both(&id, Some(&predicate)));
+                            }
                             (None, None) if iris => Target::Column(Object::Iri),
                             _ => continue,
                         }
@@ -131,6 +148,7 @@ fn shapes(shex: &ShEx) -> Result<Vec<Shape>, Error> {
                 });
             }
             Ok(Shape {
+                blank: kind == Some(NodeKind::BNode),
                 id,
                 class,
                 properties,

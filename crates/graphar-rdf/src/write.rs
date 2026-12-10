@@ -25,7 +25,7 @@ use parquet::schema::types::ColumnPath;
 
 use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_types};
 use crate::shapes::Shapes;
-use crate::term::{Value, parse};
+use crate::term::{Value, node, parse};
 use crate::{
     MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY, SUBJECT, plan,
     rml,
@@ -121,12 +121,12 @@ pub struct Subject {
 /// only a graph that conforms to the closed reading of the schema is written, and every triple of
 /// it has one place:
 ///
-/// - every subject is an IRI, of the vertex type its [`Subject`] names, and it is a row of that
-///   type;
+/// - every subject is of the vertex type its [`Subject`] names, an IRI or, when the type's shape
+///   has the node kind blank node, a blank node, and it is a row of that type;
 /// - every triple of it is the `rdf:type` triple its type's shape fixes (stored nowhere: the
-///   mapping writes it), a value of a column of that type (an IRI, a tagged string, or a literal
-///   of the column's datatype that is a value the column holds), or an edge of an edge type from
-///   it, whose object is a row of the destination;
+///   mapping writes it), a value of a column of that type (an IRI, a blank node, a tagged string,
+///   or a literal of the column's datatype that is a value the column holds), or an edge of an
+///   edge type from it, whose object is a row of the destination;
 /// - a single-valued column has at most one value per subject;
 /// - every subject has what its shape requires: the `rdf:type` triple of the class it fixes, and
 ///   at least the minimum of each column and edge type ([`crate::Column::min`],
@@ -147,8 +147,8 @@ pub struct Subject {
 /// [`Error::Ungrouped`] for a subject that comes twice; [`Error::Typing`] for a subject whose label
 /// is no vertex type of the schema; [`Error::Missing`] for a subject with fewer values of a
 /// predicate than its shape requires; [`Error::Unplaced`] for the first triple with no place, a
-/// blank-node subject, or a triple whose subject is not its [`Subject`]'s; what the schema's own
-/// check refuses; what the source, the store or the writers refuse.
+/// subject of the other node kind, or a triple whose subject is not its [`Subject`]'s; what the
+/// schema's own check refuses; what the source, the store or the writers refuse.
 pub async fn write(
     store: &dyn ObjectStore,
     root: &Path,
@@ -174,31 +174,40 @@ pub async fn write(
         let Some(first) = triples.first() else {
             continue;
         };
-        let subject = match &first.subject {
-            NamedOrBlankNode::NamedNode(s) => s.clone(),
-            NamedOrBlankNode::BlankNode(_) => {
-                return Err(unplaced(first, "its subject is a blank node"));
-            }
-        };
-        if let Some(t) = triples
-            .iter()
-            .find(|t| !matches!(&t.subject, NamedOrBlankNode::NamedNode(s) if *s == subject))
-        {
+        if let Some(t) = triples.iter().find(|t| t.subject != first.subject) {
             return Err(unplaced(
                 t,
-                &format!("its subject is not {subject}, the subject it came with"),
+                &format!(
+                    "its subject is not {}, the subject it came with",
+                    first.subject
+                ),
             ));
         }
-        let subject = subject.into_string();
+        let subject = node(&first.subject.clone().into()).expect("a subject is a node");
         if sink.places.contains_key(&subject) {
-            return Err(Error::Ungrouped(subject));
+            return Err(Error::Ungrouped(named(&first.subject)));
         }
         let Some(v) = schema.vertices.iter().position(|v| v.label == label) else {
             return Err(Error::Typing {
-                subject,
+                subject: named(&first.subject),
                 types: vec![label],
             });
         };
+        // The shape's node kind: a table holds IRIs or blank nodes, never both.
+        if first.subject.is_blank_node() != schema.vertices[v].blank {
+            let kind = if schema.vertices[v].blank {
+                "blank nodes"
+            } else {
+                "IRIs"
+            };
+            return Err(unplaced(
+                first,
+                &format!(
+                    "{} is not a subject of {label}, whose subjects are {kind}",
+                    first.subject
+                ),
+            ));
+        }
         sink.subject(subject, v, distinct(triples)).await?;
     }
     let (vertices, edges, count) = sink.finish().await?;
@@ -393,28 +402,22 @@ impl<'a> Sink<'a> {
                     unplaced(t, &format!("{} has no column or edge of it", vertex.label))
                 })?;
             let destination = &schema.edges[edge].destination;
-            let target = match &t.object {
-                Term::NamedNode(o) => match self.places.get(o.as_str()) {
-                    Some(&(d, r)) if d == self.destination[edge] => Target::Row(r),
-                    Some(_) => return Err(not_a_row(t, destination)),
-                    None => Target::Ahead(t.clone()),
-                },
-                _ => return Err(not_a_row(t, destination)),
+            let Some(o) = node(&t.object) else {
+                return Err(not_a_row(t, destination));
+            };
+            let target = match self.places.get(&o) {
+                Some(&(d, r)) if d == self.destination[edge] => Target::Row(r),
+                Some(_) => return Err(not_a_row(t, destination)),
+                None => Target::Ahead(t.clone()),
             };
             let part = self.parts[edge].entry(chunk).or_default();
             if let Target::Ahead(_) = target {
-                let Term::NamedNode(o) = &t.object else {
-                    unreachable!("an IRI")
-                };
-                self.waiting
-                    .entry(o.as_str().to_owned())
-                    .or_default()
-                    .push(Waiting {
-                        arrival: self.arrivals,
-                        edge,
-                        part: chunk,
-                        slot: part.pairs.len(),
-                    });
+                self.waiting.entry(o).or_default().push(Waiting {
+                    arrival: self.arrivals,
+                    edge,
+                    part: chunk,
+                    slot: part.pairs.len(),
+                });
                 self.arrivals += 1;
                 part.ahead += 1;
             }
@@ -644,6 +647,7 @@ async fn put(
 fn value(column: &Column, object: &Term) -> Option<Value> {
     match (&column.object, object) {
         (Object::Iri, Term::NamedNode(n)) => Some(Value::Text(n.as_str().to_owned())),
+        (Object::BlankNode, Term::BlankNode(b)) => Some(Value::Text(b.as_str().to_owned())),
         (Object::Literal(dt), Term::Literal(l))
             if l.language().is_none() && l.datatype().as_str() == dt =>
         {
@@ -656,6 +660,14 @@ fn value(column: &Column, object: &Term) -> Option<Value> {
             .language()
             .map(|tag| Value::Text(format!("{tag}@{}", l.value()))),
         _ => None,
+    }
+}
+
+/// A subject as an error names it: its IRI, or `_:label`.
+fn named(subject: &NamedOrBlankNode) -> String {
+    match subject {
+        NamedOrBlankNode::NamedNode(n) => n.as_str().to_owned(),
+        NamedOrBlankNode::BlankNode(b) => b.to_string(),
     }
 }
 

@@ -26,5 +26,6 @@ export {
   type RdfProperty,
   type RdfVertexType,
   type Shapes,
+  type TermType,
   type TriplePattern,
 } from './rdf.js';

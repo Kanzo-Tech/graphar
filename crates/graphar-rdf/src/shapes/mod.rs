@@ -12,8 +12,15 @@
 //! - an **edge type** when its values must validate against another shape (`sh:node`, a ShEx
 //!   shape reference): the destination is a type, not a class;
 //! - a **column** of IRIs (`sh:nodeKind sh:IRI`, `sh:class`, a value set of IRIs, a reference to a
-//!   shape no IRI names), of language-tagged strings (`rdf:langString`, `sh:languageIn`), or of
+//!   shape no IRI names), of blank nodes (`sh:nodeKind sh:BlankNode`, ShEx `BNODE`), of
+//!   language-tagged strings (`rdf:langString`, `sh:languageIn`), or of
 //!   literals of one datatype (`sh:datatype`).
+//!
+//! A shape whose own node kind is blank node (`sh:nodeKind sh:BlankNode` on the node shape, ShEx
+//! `BNODE` beside its shape) is a type of blank nodes, and every other a type of IRIs; an edge's end
+//! is a node of its type. A node kind that admits both (`sh:BlankNodeOrIRI`, ShEx `NONLITERAL`), on
+//! a shape or a property, is refused: a term map fixes its term type, so a table or a column holds
+//! one or the other.
 //!
 //! It is single-valued when its maximum is 1 and a set otherwise, and its minimum (`sh:minCount`,
 //! ShEx `min`, 1 unless said) is the fewest values [`crate::write()`] places for a node. A maximum
@@ -56,6 +63,8 @@ pub(crate) struct Shape {
     pub id: String,
     /// The one `rdf:type` the shape fixes.
     pub class: Option<String>,
+    /// Whether its node kind is blank node.
+    pub blank: bool,
     pub properties: Vec<Property>,
 }
 
@@ -196,6 +205,7 @@ fn schema(shapes: &[Shape]) -> Schema {
             label: label_of[i].clone(),
             class: shape.class.clone(),
             shape: Some(shape.id.clone()),
+            blank: shape.blank,
             columns,
         });
     }
@@ -207,6 +217,14 @@ fn schema(shapes: &[Shape]) -> Schema {
 pub(crate) fn forbidden(shape: &str, path: &str) -> Error {
     Error::Shapes(format!(
         "<{shape}>: the property <{path}> has a maximum of 0: a property the shape forbids has no column"
+    ))
+}
+
+/// A node kind that admits both IRIs and blank nodes, on a shape or one of its properties.
+pub(crate) fn both(shape: &str, path: Option<&str>) -> Error {
+    let at = path.map_or(String::new(), |p| format!(", the property <{p}>,"));
+    Error::Shapes(format!(
+        "<{shape}>{at} admits both IRIs and blank nodes: a table or a column holds one or the other"
     ))
 }
 
