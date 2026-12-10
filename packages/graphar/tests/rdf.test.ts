@@ -143,7 +143,7 @@ describe.each([
   });
 
   it('is still the Graph attach answers for any graph', async () => {
-    expect(await g.vertex('Person', 0)).toMatchObject({ subject: 'https://example.org/alice', name: 'Alice' });
+    expect((await e.rows(g.vertex('Person', 0).sql))[0]).toMatchObject({ subject: 'https://example.org/alice', name: 'Alice' });
     expect(g.vertexTypes.map((v) => v.count)).toEqual([1, 4]);
   });
 });
@@ -162,7 +162,7 @@ describe('rdf and the mapping', async () => {
     const err = await rdf(g).catch((x: unknown) => x);
     expect(err).toBeInstanceOf(GraphArError);
     expect((err as GraphArError).code).toBe('unreadable');
-    expect(await g.vertex('Person', 0)).toMatchObject({ name: 'Alice' });
+    expect((await e.rows(g.vertex('Person', 0).sql))[0]).toMatchObject({ name: 'Alice' });
   });
 
   it.each([

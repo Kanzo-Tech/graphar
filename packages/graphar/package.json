@@ -1,7 +1,7 @@
 {
   "name": "@kanzo-tech/graphar",
   "version": "0.1.0-alpha.3",
-  "description": "An Apache GraphAr graph attached to the host's DuckDB and read as a Graph: its types, properties and their Parquet statistics, a vertex, the edges of a type, common values, and patterns across types as SQL, over a view per vertex and edge type. `/rdf` reads a graph whose document names an RML-Core mapping as RDF: its types with their IRIs and labels, and triple patterns as SQL over the same views. `/write` writes an RDF graph as GraphAr through graphar-rdf's writer built for wasm32, the one entry that loads WebAssembly.",
+  "description": "An Apache GraphAr graph attached to the host's DuckDB and read as a Graph: its types, properties and their Parquet statistics, and every read as SQL the host runs over a view per vertex and edge type: a vertex, the edges of a type, common values, and patterns across types. `/rdf` reads a graph whose document names an RML-Core mapping as RDF: its types with their IRIs and labels, and triple patterns as SQL over the same views. `/write` writes an RDF graph as GraphAr through graphar-rdf's writer built for wasm32, the one entry that loads WebAssembly.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

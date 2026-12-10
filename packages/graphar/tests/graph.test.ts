@@ -38,23 +38,23 @@ describe('Graph over the sample', async () => {
   });
 
   it('reads one vertex, and no vertex past the count', async () => {
-    const ana = await g.vertex('person', 0);
-    expect(Object.keys(ana!)).toEqual(['id', 'name', 'age', 'born', 'active']);
+    const [ana] = await e.rows(g.vertex('person', 0).sql);
+    expect(Object.keys(ana!)).toEqual(['_graphArVertexIndex', 'id', 'name', 'age', 'born', 'active']);
     expect([Number(ana!['id']), ana!['name'], ana!['age']]).toEqual([100, 'ana', 31]);
-    expect(await g.vertex('person', 7)).toBeNull();
-    await expect(g.vertex('robot', 0)).rejects.toMatchObject({ code: 'unknown' });
+    expect(await e.rows(g.vertex('person', 7).sql)).toEqual([]);
+    expect(() => g.vertex('robot', 0)).toThrow(expect.objectContaining({ code: 'unknown' }));
+    expect(() => g.vertex('person', 0.5)).toThrow(RangeError);
   });
 
   it('reads every edge of a type as the indices of its ends', async () => {
-    const { src, dst } = await g.links('person_created_software');
-    expect(src).toBeInstanceOf(Uint32Array);
-    expect([...src].map((s, i) => [s, dst[i]]).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!)).toEqual([[0, 0], [2, 1], [6, 0], [6, 2]]);
+    expect((await rows(g.links('person_created_software').sql)).map(([s, d]) => [Number(s), Number(d)]).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!))
+      .toEqual([[0, 0], [2, 1], [6, 0], [6, 2]]);
   });
 
   it('counts the most common values of a property', async () => {
-    expect(await g.values('person', 'active')).toEqual([{ value: 'true', count: 4 }, { value: 'false', count: 2 }]);
-    expect(await g.values('person_knows_person', 'weight', { limit: 1 })).toHaveLength(1);
-    await expect(g.values('person', 'height')).rejects.toMatchObject({ code: 'unknown' });
+    expect(await e.rows(g.values('person', 'active').sql)).toEqual([{ value: 'true', count: 4 }, { value: 'false', count: 2 }]);
+    expect(await e.rows(g.values('person_knows_person', 'weight', { limit: 1 }).sql)).toHaveLength(1);
+    expect(() => g.values('person', 'height')).toThrow(expect.objectContaining({ code: 'unknown' }));
   });
 
   describe('match', () => {
@@ -137,7 +137,6 @@ describe('reach between types two paths join', () => {
     table: `"x"."${srcType}_${edgeType}_${dstType}"`, src: 's', dst: 'd', properties: [],
   });
   const g = graphOf({
-    engine: { query: () => Promise.reject(new Error('no engine')) },
     extraInfo: [],
     texts: () => Promise.reject(new Error('no files')),
     vertexTypes: [vertex('person'), vertex('university')],

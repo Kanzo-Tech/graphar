@@ -534,7 +534,6 @@ export async function attach(
     });
   const table = (name: string) => `${ident(catalog)}.${ident(name)}`;
   return graphOf({
-    engine,
     extraInfo: graph.extra_info,
     texts: (paths, s) => reader(engine, resolve, s).texts(paths.map((p) => base + p)),
     vertexTypes: vertices.map((v, i) => ({

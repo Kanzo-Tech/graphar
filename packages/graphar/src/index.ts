@@ -9,7 +9,6 @@ export type {
   Property,
   Signal,
   Stats,
-  Value,
   VertexPattern,
   VertexType,
 } from './graph.js';
