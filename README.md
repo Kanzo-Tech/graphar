@@ -6,7 +6,7 @@ edge type per property between shapes, together with its RDF reading as an
 [RML-Core](https://w3id.org/rml/core/spec) mapping. Every GraphAr reader opens the result as a
 property graph, and every RML-Core processor reads it back as the RDF graph it was written from.
 
-This is the resource of *Leveraging Parquet for Representing RDF Data* (ESWC 2027, Resource track).
+This is the resource of *RDF as Apache GraphAr: Shape-Typed Property Graphs on Parquet, Read Back through RML* (ESWC 2027, Resource track).
 It contains Rust crates for GraphAr's information and data files, the RDF writer, and a TypeScript
 package that reads a graph through any DuckDB. Every crate builds for `wasm32-unknown-unknown`, so
 the whole pipeline runs in a browser.
