@@ -27,7 +27,7 @@ function canonicalDouble(text: string): string {
   return `${mantissa.includes('.') ? mantissa : `${mantissa}.0`}E${Number(exponent)}`;
 }
 
-const XSD_DATE_TIME = 'http://www.w3.org/2001/XMLSchema#dateTime';
+const XSD_DATE_TIME_STAMP = 'http://www.w3.org/2001/XMLSchema#dateTimeStamp';
 
 /**
  * A date-time's canonical form in UTC (XML Schema 1.1 Part 2 §3.3.7.2): a `timestamp` holds the
@@ -40,7 +40,7 @@ function canonicalDateTime(text: string): string {
 }
 
 const canonical = (value: string, datatype: string): string =>
-  datatype === XSD_DOUBLE ? canonicalDouble(value) : datatype === XSD_DATE_TIME ? canonicalDateTime(value) : value;
+  datatype === XSD_DOUBLE ? canonicalDouble(value) : datatype === XSD_DATE_TIME_STAMP ? canonicalDateTime(value) : value;
 
 const literal = (value: string, datatype: string, language: string): string =>
   `${JSON.stringify(canonical(value, datatype))}${language !== '' ? `@${language}` : datatype === XSD_STRING ? '' : `^^<${datatype}>`}`;

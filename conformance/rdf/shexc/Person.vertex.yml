@@ -46,6 +46,10 @@ property_groups:
         is_primary: false
         is_nullable: true
         cardinality: set
+      - name: seen
+        data_type: string
+        is_primary: false
+        is_nullable: true
       - name: tag
         data_type: string
         is_primary: false

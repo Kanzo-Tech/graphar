@@ -351,7 +351,7 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
             each(&|i| arrow_cast::display::array_value_to_string(array, i).unwrap_or_default())
         }
         // Arrow's display of a zoneless millisecond timestamp, `YYYY-MM-DDThh:mm:ss[.fff]`, read as
-        // UTC: `xsd:dateTime`'s canonical form is that with the fraction's trailing zeros gone and `Z`.
+        // UTC: `xsd:dateTimeStamp`'s canonical form is that with the fraction's trailing zeros gone and `Z`.
         Arrow::Timestamp(TimeUnit::Millisecond, None) => each(&|i| {
             let shown = arrow_cast::display::array_value_to_string(array, i).unwrap_or_default();
             let shown = match shown.split_once('.') {

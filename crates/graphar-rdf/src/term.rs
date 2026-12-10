@@ -25,19 +25,25 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 /// (`int64`), `xsd:int` (`int32`), `xsd:boolean`, `xsd:date` without a time zone, `xsd:double`
 /// (`double`) and `xsd:float` (`float`) — the two are IEEE 754 binary64 and binary32 (XML Schema
 /// 1.1 Part 2 §3.3.5, §3.3.4), which is what GraphAr's `double` and `float` are — and
-/// `xsd:dateTime` with a time zone (`timestamp`, "milliseconds since the Unix epoch"). A literal reads
+/// `xsd:dateTimeStamp` (`timestamp`, "milliseconds since the Unix epoch"). A literal reads
 /// back in its canonical form ([`lexical_of`]), as an integer's does; a host that renders the
 /// column with its engine's text writes another lexical form of the same value, which RDF 1.1
 /// Concepts §3.3 makes the same literal. Everything else is kept as text with its datatype in the
-/// mapping: GraphAr has no decimal.
+/// mapping: GraphAr has no decimal, and an `xsd:dateTime` need not name an instant.
 ///
-/// **A date-time is the instant it names.** A `timestamp` holds an instant and no offset, so a
-/// date-time reads back in UTC: `15:00:00+01:00` as `14:00:00Z`. XML Schema 1.1 Part 2 §3.3.7 makes
-/// the two equal and not identical (the offset is the value's seventh property); this crate keeps
-/// the instant and drops the offset, as it keeps a double's value and drops its lexical form. A
-/// date-time without a time zone names no instant and is refused, as a date with one is, and so is a
-/// fraction finer than a millisecond. Until 0.1.0-alpha.6 a date-time was text, which no reader could
-/// put on a time axis; a reader that needs the producer's offset is what would bring it back.
+/// **An instant is `xsd:dateTimeStamp`.** XML Schema 1.1 Part 2 §3.4.28 derives it from
+/// `xsd:dateTime` by requiring the time zone, so each of its values is a point in time, which is
+/// what a `timestamp` holds; an `xsd:dateTime` may have no zone, a wall-clock reading no column
+/// here can hold as an instant, and is kept as text. A `timestamp` holds no offset, so an instant
+/// reads back in UTC: `15:00:00+01:00` as `14:00:00Z`. §3.3.7 makes the two equal and not
+/// identical (the offset is the value's seventh property); this crate keeps the instant and drops
+/// the offset, as it keeps a double's value and drops its lexical form. A fraction finer than a
+/// millisecond is refused.
+///
+/// In 0.1.0-alpha.6 `xsd:dateTime` was the `timestamp` and one with no zone was refused, which
+/// refused every date-time R2RML writes for a SQL `TIMESTAMP`. The datatype that names an instant
+/// is the one to store as one; a reader that needs a wall-clock reading on a time axis is what
+/// would bring the other back, as a second column type.
 ///
 /// Until 0.1.0-alpha.5 a float was text too, on the ground that engines disagree on which text a
 /// cast writes. That held a number no reader could chart, map or compare, to keep a lexical form no
@@ -49,7 +55,7 @@ pub(crate) fn storage_of(datatype: &str) -> Storage {
         Some("int") => Storage::Int32,
         Some("boolean") => Storage::Bool,
         Some("date") => Storage::Date,
-        Some("dateTime") => Storage::Timestamp,
+        Some("dateTimeStamp") => Storage::Timestamp,
         Some("double") => Storage::Double,
         Some("float") => Storage::Float,
         _ => Storage::String,
@@ -197,7 +203,8 @@ fn date(text: &str) -> Option<i32> {
     i32::try_from(days_from_civil(y, m, d)).ok()
 }
 
-/// An `xsd:dateTime` with a time zone, XML Schema 1.1 Part 2 §3.3.7.1's
+/// An `xsd:dateTimeStamp`, XML Schema 1.1 Part 2 §3.3.7.1's `xsd:dateTime` grammar with the time zone
+/// §3.4.28 requires,
 /// `YYYY-MM-DDThh:mm:ss(.s+)?(Z|(+|-)hh:mm)` in years 0001 to 9999, as milliseconds since the epoch:
 /// `24:00:00` is the first instant of the next day, an offset is at most `14:00`, and a fraction's
 /// digits past the third must be zeros.
@@ -363,6 +370,15 @@ mod tests {
                 "{back}"
             );
         }
+    }
+
+    #[test]
+    fn an_instant_is_a_timestamp_and_a_wall_clock_reading_is_text() {
+        assert_eq!(
+            storage_of(&format!("{XSD}dateTimeStamp")),
+            Storage::Timestamp
+        );
+        assert_eq!(storage_of(&format!("{XSD}dateTime")), Storage::String);
     }
 
     #[test]
