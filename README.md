@@ -9,8 +9,8 @@ builds for `wasm32-unknown-unknown`.
 | --- | --- |
 | [`graphar-info`](crates/graphar-info) | The information files: `GraphInfo`, `VertexInfo`, `EdgeInfo` and their parts, loaded from and dumped to YAML, and validated. No IO of its own |
 | [`graphar-parquet`](crates/graphar-parquet) | The data files in Parquet: vertex chunks, adjacency lists, offsets, edge properties and the count files, written and read through any [`object_store`](https://docs.rs/object_store), each chunk one row group whose Parquet `Statistics` carry its distinct counts. No runtime: its wasm32 build reaches no `tokio` |
-| [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written; `read` gives back the triples written, up to canonical lexical form |
-| [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, a vertex, the edges of a type, the edges at a vertex, search, common values, and patterns across types as SQL (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. A graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes) is also read as RDF, `graph.rdf`: each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which `triples(pattern)` runs. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, subjects } })`, an RDF graph, each subject labelled with its shape, written through `graphar-rdf`'s streaming writer built for wasm32 (`bindings/graphar-rdf`), every file through the host's `put`; the only entry that loads WebAssembly |
+| [`graphar-rdf`](crates/graphar-rdf) | RDF in GraphAr: an RDF graph and its shapes (SHACL Core in Turtle, ShEx in ShExC or ShExJ, read by [rudof](https://github.com/rudof-project/rudof)) written as a vertex table per shape (the nodes of that shape) and an edge type per property between shapes, with the RDF reading of those tables as a plan in the mapping algebra of Min Oo and Hartig, written as RML-Core (`mapping.ttl`) by [`rml`](https://github.com/Kanzo-Tech/rml) from its AST. Only a graph that conforms to the closed reading of its shapes is written, and the plan evaluated natively gives back the triples written, up to canonical lexical form. That evaluation is a test fixture, the oracle (`tests/oracle`), not an API: it writes the `expected.nt` beside each graph of `conformance/rdf` that every other reader is compared with |
+| [`@kanzo-tech/graphar`](packages/graphar) (npm) | `attach`: a graph on a host's DuckDB, read through a `Graph` — its types and their properties with each one's statistics, and every read as SQL the host runs: a vertex, the edges of a type, common values, and patterns across types (`match`, and `reach`, a filter on one type carried to another) — over a catalog of a view per vertex and edge type over the Parquet chunks, and the information files as `graphar_vertex_types`, `graphar_edge_types`, `graphar_properties`, `graphar_extra_info` and `graphar_chunks` (every chunk file, by the name the host resolved it to), and `graphar_column_stats`, each property's nulls, bounds and distinct count combined from its chunks' Parquet `Statistics`. The graph lives in Parquet and every consumer reads it as GraphAr; RDF is one reading of the same tables, for an RDF consumer and for rigour. `@kanzo-tech/graphar/rdf`: `rdf(graph)`, for a graph whose document names an RML-Core mapping (every graph `graphar-rdf` writes): each type, property and edge type with its IRI, term type and datatype from `mapping.ttl`, its labels from the saved shapes, and `match(pattern)`, a triple pattern as SQL over the views, which the host runs as it runs `Graph.match`'s. Every file is read through the engine. And `@kanzo-tech/graphar/write`: `write(put, { rdf: { shapes, subjects } })`, an RDF graph, each subject labelled with its shape, written through `graphar-rdf`'s streaming writer built for wasm32 (`bindings/graphar-rdf`), every file through the host's `put`; the only entry that loads WebAssembly |
 
 They are tested against every information file and the Parquet data of
 [incubator-graphar-testing](https://github.com/apache/incubator-graphar-testing), and
@@ -76,10 +76,10 @@ the subject and the types it was given, the subject and the predicate it lacks, 
 that has no place and why, and is not committed: the information files are written last, and only
 once every triple has its place. A literal is stored as its value, so `"031"^^xsd:integer` reads
 back as `"31"^^xsd:integer`. The reading is one plan in the mapping algebra of Min Oo and Hartig
-(ESWC 2025), which `read` evaluates and which is written as RML-Core, with the language of a
+(ESWC 2025), which the tests' oracle evaluates and which is written as RML-Core, with the language of a
 tagged string read per row. It delimits every SQL identifier and writes standard SQL, and
 [`conformance/rml/run.py`](conformance/rml/run.py) runs it in CI through Morph-KGC on DuckDB and
-PostgreSQL and RMLMapper on PostgreSQL, against the triples written. One defect of RMLMapper 8.1.0
+PostgreSQL and RMLMapper on PostgreSQL, against the oracle's `expected.nt`. One defect of RMLMapper 8.1.0
 is explained rather than hidden there: booleans read from PostgreSQL as `t`/`f`. And
 [`conformance/rml/algemaploom.py`](conformance/rml/algemaploom.py) checks that AlgeMapLoom
 (RMLio/mappingloom-rs) translates `mapping.ttl` into the same plan: a pipeline per triples map, over
@@ -122,16 +122,17 @@ here. `match(pattern)` reads the mapping backwards: a triple pattern (subject, p
 each bound or free) becomes one SQL query over only the triples maps that can make such a triple,
 a bound subject or object a filter on its column, with the mapping's table names bound to the
 graph's views as the statement's own common table expressions. It composes with any other SQL on
-the engine, and `triples(pattern)` runs it and answers RDF/JS quads. Without a pattern it gives
-back `people.ttl`'s triples up to canonical lexical form: `conformance/rdf` holds the three graphs
-the example writes from it, each subject labelled by `people.labels`, and CI checks they are exactly what the writer writes today.
+the engine, which runs it: the package runs no query of its own here. Without a pattern it gives
+back exactly the triples of the `expected.nt` beside each graph of `conformance/rdf`, the three
+graphs the example writes from `people.ttl`, each subject labelled by `people.labels`, and the
+oracle's reading of them; CI checks they are exactly what the writer and the oracle give today.
 
 `@kanzo-tech/graphar/write` is the other direction, in JavaScript: `write(put, { rdf: { shapes,
 subjects } }, options)`, each subject `{ label, triples }` (its shape's vertex type and its RDF/JS
 quads), streams them to `graphar-rdf`'s writer built for wasm32 as N-Triples, a batch at a time,
 putting each file through the host's `put` as it is finished
 and the graph document last. A host in a browser puts into its storage, and Node into a directory;
-`attach` reads the result back with `graph.rdf`. The chunks are Snappy, the codec that builds for
+`attach` reads the result back as GraphAr, and `rdf(graph)` as RDF. The chunks are Snappy, the codec that builds for
 wasm32 without a C compiler. Nothing in the package but `/write` loads WebAssembly, so `attach`
 stays a TypeScript module.
 

@@ -7,13 +7,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 
-import type { Quad, Term } from '@rdfjs/types';
+import type { Quad } from '@rdfjs/types';
 import { Parser } from 'n3';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { attach, type Shapes } from '../src/index.js';
+import { attach } from '../src/index.js';
+import { rdf, type Shapes } from '../src/rdf.js';
 import { initWriter, type Put, type RdfSource, type Subject, write } from '../src/write.js';
 import { engine } from './engine.js';
+import { line, lines } from './nt.js';
 
 const DATA = resolvePath(import.meta.dirname, '../../../crates/graphar-rdf/tests/data');
 const XSD = 'http://www.w3.org/2001/XMLSchema#';
@@ -24,16 +26,6 @@ beforeAll(async () => {
   await initWriter(await readFile(resolvePath(import.meta.dirname, '../pkg/graphar_rdf_wasm_bg.wasm')));
 });
 
-const term = (t: Term): string => {
-  if (t.termType === 'NamedNode') return `<${t.value}>`;
-  if (t.termType === 'BlankNode') return `_:${t.value}`;
-  if (t.termType === 'Literal') {
-    const tail = t.language !== '' ? `@${t.language}` : t.datatype.value === `${XSD}string` ? '' : `^^<${t.datatype.value}>`;
-    return `${JSON.stringify(t.value)}${tail}`;
-  }
-  throw new Error(`a ${t.termType}`);
-};
-const line = (q: Quad) => `${term(q.subject)} ${term(q.predicate)} ${term(q.object)}`;
 
 const people = async (): Promise<Quad[]> => new Parser().parse(await readFile(join(DATA, 'people.ttl'), 'utf8'));
 
@@ -92,13 +84,12 @@ describe.each([
 
     const e = await engine();
     await using g = await attach(e, `written_${syntax}`, (ps) => ps.map((p) => `${dir}/${p}`), { entry: 'graph.graph.yml' });
-    const back: string[] = [];
-    for await (const q of g.rdf!.triples()) back.push(line(q));
+    const back = await lines(e, (await rdf(g))!.match().sql);
     const given = (await people())
       .map(line)
       .map((l) => l.replace(`"031"^^<${XSD}integer>`, `"31"^^<${XSD}integer>`).replace(`"0"^^<${XSD}boolean>`, `"false"^^<${XSD}boolean>`));
     expect(back.sort()).toEqual(given.sort());
-    expect(g.rdf!.shapes).toEqual(shapes);
+    expect((await rdf(g))!.shapes).toEqual(shapes);
   });
 });
 
@@ -170,11 +161,10 @@ describe('write and read back blank nodes', () => {
 
     const e = await engine();
     await using g = await attach(e, 'written_blank', (ps) => ps.map((p) => `${dir}/${p}`), { entry: 'graph.graph.yml' });
-    const back: string[] = [];
-    for await (const q of g.rdf!.triples()) back.push(line(q));
+    const back = await lines(e, (await rdf(g))!.match().sql);
     // The labels are kept, so the round trip is equality, not only isomorphism.
     expect(back.sort()).toEqual(triples.map(line).sort());
     expect(back.some((l) => l.startsWith('_:'))).toBe(true);
-    expect(g.rdf!.vertexTypes.find((v) => v.type === 'Address')!.properties[0]!.termType).toBe('BlankNode');
+    expect((await rdf(g))!.vertexTypes.find((v) => v.type === 'Address')!.properties[0]!.termType).toBe('BlankNode');
   });
 });

@@ -7,6 +7,11 @@
 //! The writer assumes the producer's typing, and here the producer is `<labels>`: a line per
 //! subject, its IRI and the label of its shape's vertex type, separated by whitespace. A graph that
 //! does not conform to the shapes is refused, naming the subject or the triple and why.
+//!
+//! Beside the graph it writes `expected.nt`: the graph read back by the tests' oracle
+//! (`tests/oracle`), one triple a line, sorted. It is the conformance fixture every other reader of
+//! the graph is compared with — `@kanzo-tech/graphar`'s SQL, and the RML processors of
+//! `conformance/rml` — and CI rewrites it with the graph and fails on a difference.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,6 +20,12 @@ use graphar_rdf::{Options, Subject, shapes, write};
 use object_store::{local::LocalFileSystem, path::Path};
 use oxrdf::NamedOrBlankNode;
 use oxttl::{NTriplesParser, TurtleParser};
+
+#[path = "../tests/oracle/mod.rs"]
+mod oracle;
+
+/// The oracle's triples, beside the graph.
+const EXPECTED_FILE: &str = "expected.nt";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,6 +87,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         futures::stream::iter(subjects.into_iter().map(Ok)),
         &options,
     ))?;
+    let back = block_on(oracle::read(
+        &store,
+        &Path::from(""),
+        &written.info,
+        shapes.schema(),
+    ))?;
+    let mut lines: Vec<String> = back.iter().map(|t| format!("{t} .\n")).collect();
+    lines.sort();
+    lines.dedup();
+    std::fs::write(
+        std::path::Path::new(dir).join(EXPECTED_FILE),
+        lines.concat(),
+    )?;
     println!(
         "{} triples: {:?}, {:?}",
         written.triples, written.vertices, written.edges

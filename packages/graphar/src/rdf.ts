@@ -1,13 +1,18 @@
 /**
- * A graph read as RDF, with what its mapping says: how each table and column becomes triples.
- * Labels are not the mapping's but the shapes', and are read from the shape document saved beside
- * the graph.
+ * `@kanzo-tech/graphar/rdf`: an attached graph read as RDF, with what its mapping says: how each
+ * table and column becomes triples. Labels are not the mapping's but the shapes', and are read from
+ * the shape document saved beside the graph.
+ *
+ * The graph lives in Parquet and is read as GraphAr, by `attach`; this is the reading of the same
+ * tables that makes them RDF, for an RDF consumer and for rigour. {@link Rdf.match} is SQL over the
+ * graph's views, so a triple pattern is still answered from the Parquet chunks, on demand, and
+ * the host runs it, as it runs `Graph.match`'s.
  */
 
 import type { Literal, NamedNode, Quad, Quad_Object, Quad_Subject } from '@rdfjs/types';
 import { DataFactory, Parser } from 'n3';
 
-import { type Engine, type Reader, ident, lit } from './attach.js';
+import { ident, lit } from './attach.js';
 import { GraphArError } from './error.js';
 import type { EdgeType, Graph, Property, Signal, VertexType } from './graph.js';
 
@@ -23,7 +28,7 @@ const SHAPE_FILES = { 'shapes.ttl': 'shacl', 'shapes.shex': 'shexc', 'shapes.she
 
 /**
  * A graph read as RDF: its types and properties with what the mapping says of them, and its
- * triples. {@link Graph.rdf}, for a graph whose document names a mapping.
+ * triples. {@link rdf}, for a graph whose document names a mapping.
  */
 export interface Rdf {
   /** The graph's vertex types, in its order, each with its class, shape and labels. */
@@ -34,15 +39,11 @@ export interface Rdf {
    * The triples that match `pattern`, as one SQL query over the graph's views: a row per triple,
    * with the columns {@link TRIPLE_COLUMNS}, every one `VARCHAR`. Only the triples maps that can
    * make such a triple are read, and a bound subject or object is a filter on its column: the
-   * mapping read backwards. Without a pattern, every triple. The query composes with any other
-   * SQL on the engine.
+   * mapping read backwards. Without a pattern, every triple. The host runs it, as it runs
+   * `Graph.match`'s, and it composes with any other SQL on the engine; to export, its rows are the
+   * triples, a literal in its canonical lexical form: the writer stored its value.
    */
   match(pattern?: TriplePattern): { readonly sql: string };
-  /**
-   * The triples that match `pattern`, {@link Rdf.match} run on the engine, as terms. A literal
-   * reads in its canonical lexical form: the writer stored its value.
-   */
-  triples(pattern?: TriplePattern, options?: Signal): AsyncIterable<Quad>;
   /** The RML-Core mapping, as it was saved. */
   readonly mapping: string;
   /** The shape document the graph conforms to, as it was saved; absent when none was. */
@@ -370,7 +371,14 @@ function shexjLabels(text: string, document: string): Labels {
 /**
  * **The RDF reading of an attached graph** whose document names a mapping under {@link MAPPING_KEY}:
  * each type and property with what the mapping says of it and the labels its shape document gives,
- * and its triples.
+ * and its triple patterns as SQL over the graph's views. `null` for a graph whose document names no
+ * mapping.
+ *
+ * ```ts
+ * const graph = await attach(engine, 'job', resolve, { entry: 'graph.graph.yml' });
+ * const view = await rdf(graph);
+ * const { sql } = view!.match({ predicate: namedNode('https://example.org/knows') });
+ * ```
  *
  * The mapping is read beside the graph document, through the engine like every other file, and
  * parsed as Turtle; only the RML-Core subset `graphar-rdf` writes is read. A triples map is named by
@@ -382,7 +390,7 @@ function shexjLabels(text: string, document: string): Labels {
  * `shapes.shex` (ShExC, whose annotations are not read: there is no ShExC parser here). Without
  * shapes there are no labels: a consumer shows an IRI's local name.
  *
- * {@link Rdf.triples} runs the SQL the mapping holds, so a graph is as trusted as the code it would
+ * {@link Rdf.match} carries the SQL the mapping holds, so a graph is as trusted as the code it would
  * run: the host's engine decides what a statement may reach.
  *
  * @throws {GraphArError} `unreadable` for a mapping or shape document that does not read;
@@ -390,20 +398,14 @@ function shexjLabels(text: string, document: string): Labels {
  *   `graphar-rdf` writes; `invalid` for one that does not map the graph's types, or an `extra_info`
  *   naming a file `graphar-rdf` does not write.
  */
-export async function rdfOf(
-  engine: Engine,
-  graph: Graph,
-  files: Reader,
-  base: string,
-  extra: readonly (readonly [string, string])[],
-): Promise<Rdf | undefined> {
-  const named = (key: string) => extra.find(([k]) => k === key)?.[1];
+export async function rdf(graph: Graph, options: Signal = {}): Promise<Rdf | null> {
+  const named = (key: string) => graph.extraInfo.find(([k]) => k === key)?.[1];
   const file = named(MAPPING_KEY);
-  if (file === undefined) return undefined;
+  if (file === undefined) return null;
   if (file !== MAPPING_FILE) {
     throw new GraphArError('invalid', `extra_info \`${MAPPING_KEY}\` names \`${file}\`, not the \`${MAPPING_FILE}\` graphar-rdf writes`);
   }
-  const [mapping] = (await files.texts([base + MAPPING_FILE])) as [string];
+  const mapping = await graph.text(MAPPING_FILE, options);
   const maps = triplesMaps(mapping);
   let shapes: Shapes | undefined;
   let labels = NONE;
@@ -413,11 +415,11 @@ export async function rdfOf(
     if (syntax === undefined) {
       throw new GraphArError('invalid', `extra_info \`${SHAPES_KEY}\` names \`${shapeFile}\`, no shape document graphar-rdf writes`);
     }
-    const [text] = (await files.texts([base + shapeFile])) as [string];
+    const text = await graph.text(shapeFile, options);
     shapes = { syntax, text };
-    labels = syntax === 'shacl' ? shaclLabels(text, base + shapeFile) : syntax === 'shexj' ? shexjLabels(text, base + shapeFile) : NONE;
+    labels = syntax === 'shacl' ? shaclLabels(text, shapeFile) : syntax === 'shexj' ? shexjLabels(text, shapeFile) : NONE;
   }
-  return rdf(engine, graph, maps, labels, mapping, shapes);
+  return readingOf(graph, maps, labels, mapping, shapes);
 }
 
 /** A literal's datatype as {@link TRIPLE_COLUMNS} gives it: a tagged string's is `rdf:langString`. */
@@ -425,7 +427,7 @@ const datatypeOf = (o: ObjectMap): string | undefined =>
   o.termType !== 'Literal' ? undefined : o.language !== undefined ? RDF_LANG_STRING : (o.datatype ?? XSD_STRING);
 
 /** The {@link Rdf} of an attached graph and its triples maps. */
-function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: Labels, mapping: string, shapes: Shapes | undefined): Rdf {
+function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, mapping: string, shapes: Shapes | undefined): Rdf {
   const key = (name: readonly string[]) => name.join('/');
   const byName = new Map(maps.map((m) => [key(m.name), m]));
   for (const m of maps) {
@@ -525,39 +527,5 @@ function rdf(engine: Engine, graph: Graph, maps: readonly TriplesMap[], labels: 
     return { sql: `${bound}${body}` };
   }
 
-  const quiet = new AbortController().signal;
-  async function* triples(pattern: TriplePattern = {}, options: Signal = {}): AsyncIterable<Quad> {
-    const { signal } = options;
-    const { sql } = match(pattern);
-    signal?.throwIfAborted();
-    let answer;
-    try {
-      answer = await engine.query(sql, { signal: signal ?? quiet });
-    } catch (cause) {
-      signal?.throwIfAborted();
-      throw new GraphArError('engine', `the triples did not read: ${sql.slice(0, 200)}`, { cause });
-    }
-    const [s, p, o, t, d, l] = TRIPLE_COLUMNS.map((c) => answer.getChild(c));
-    const { namedNode, blankNode, literal, quad } = DataFactory;
-    const nodes = new Map<string, NamedNode>();
-    const node = (iri: string) => nodes.get(iri) ?? (nodes.set(iri, namedNode(iri)), nodes.get(iri)!);
-    const subject = (text: string) => (text.startsWith('_:') ? blankNode(text.slice(2)) : node(text));
-    for (let i = 0; i < answer.numRows; i++) {
-      const value = String(o!.get(i));
-      const datatype = d!.get(i);
-      const language = l!.get(i);
-      const term =
-        t!.get(i) === 'IRI'
-          ? node(value)
-          : t!.get(i) === 'BlankNode'
-            ? blankNode(value.slice(2))
-            : language !== null && language !== undefined
-            ? literal(value, String(language))
-            : datatype === XSD_STRING
-              ? literal(value)
-              : literal(value, node(String(datatype)));
-      yield quad(subject(String(s!.get(i))), node(String(p!.get(i))), term);
-    }
-  }
-  return { vertexTypes, edgeTypes, match, triples, mapping, ...(shapes === undefined ? {} : { shapes }) };
+  return { vertexTypes, edgeTypes, match, mapping, ...(shapes === undefined ? {} : { shapes }) };
 }

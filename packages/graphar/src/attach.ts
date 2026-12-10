@@ -4,7 +4,6 @@
  */
 
 import { GraphArError } from './error.js';
-import { rdfOf } from './rdf.js';
 import { type Graph, type Property as GraphProperty, type Stats, graphOf } from './graph.js';
 import {
   type AdjacentList,
@@ -125,7 +124,7 @@ const COUNT = `CASE WHEN octet_length(content) = 8
   THEN ('0x' || array_to_string(list_reverse(regexp_extract_all(hex(content), '..')), ''))::UBIGINT END`;
 
 /** What reads the graph's files through the engine, by the names `resolve` gives them. */
-export interface Reader {
+interface Reader {
   /** One statement; a refusal becomes `fail(cause)`, an abort rejects with the signal's reason. */
   run(sql: string, fail: (cause: unknown) => GraphArError, signal?: AbortSignal): Promise<Table>;
   /** The names `resolve` gives `paths`, as many as there are paths. */
@@ -137,7 +136,7 @@ export interface Reader {
 }
 
 /** The {@link Reader} over `engine` and `resolve`, stopped by `signal`. */
-export function reader(engine: Engine, resolve: Resolve, signal: AbortSignal | undefined): Reader {
+function reader(engine: Engine, resolve: Resolve, signal: AbortSignal | undefined): Reader {
   const quiet = new AbortController().signal;
   const run = async (sql: string, fail: (cause: unknown) => GraphArError, s: AbortSignal | undefined = signal): Promise<Table> => {
     s?.throwIfAborted();
@@ -230,13 +229,12 @@ export function reader(engine: Engine, resolve: Resolve, signal: AbortSignal | u
  * specification numbers vertices from 0 by row, and a global id built as a prefix sum of the counts
  * plus this index is injective only without gaps. The check reads the chunks' footers.
  *
- * **RDF.** A graph whose document's `extra_info` names an RML-Core mapping under `mapping` — every
- * graph `graphar-rdf` writes — is also read as RDF: {@link Graph.rdf}. The file says so, not the
- * caller: there is one way to attach a graph.
+ * **RDF** is not read here: the graph is GraphAr, and RDF is one reading over it, for the graphs
+ * whose `extra_info` names an RML-Core mapping — `rdf(graph)`, from
+ * `@kanzo-tech/graphar/rdf`.
  *
  * @throws {GraphArError} before any view is made, for what the files hold (`unreadable`,
- *   `unparseable`, `invalid`, `unsupported`, `duplicate`); `engine` when a view is refused; what
- *   reading the mapping and the shapes throws (`rdfOf`). An abort
+ *   `unparseable`, `invalid`, `unsupported`, `duplicate`); `engine` when a view is refused. An abort
  *   rejects with the signal's reason. Either way the catalog is given back.
  */
 export async function attach(
@@ -535,8 +533,9 @@ export async function attach(
       };
     });
   const table = (name: string) => `${ident(catalog)}.${ident(name)}`;
-  const tables = graphOf({
-    engine,
+  return graphOf({
+    extraInfo: graph.extra_info,
+    texts: (paths, s) => reader(engine, resolve, s).texts(paths.map((p) => base + p)),
     vertexTypes: vertices.map((v, i) => ({
       type: v.type, count: vertexCounts[i]!, table: table(v.type), index: VERTEX_INDEX_COL,
       properties: propertiesOf(v.type, v.property_groups),
@@ -549,11 +548,4 @@ export async function attach(
     })),
     detach,
   });
-  try {
-    const rdf = await rdfOf(engine, tables, { run, names, texts, counts }, base, graph.extra_info);
-    return rdf === undefined ? tables : { ...tables, rdf };
-  } catch (cause) {
-    await detach().catch(() => {});
-    throw cause;
-  }
 }

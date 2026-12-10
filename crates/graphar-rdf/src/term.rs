@@ -22,7 +22,7 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 /// The column type that holds literals of `datatype`.
 ///
 /// Typed are the datatypes whose canonical lexical form a column's natural text is, in every SQL
-/// engine an RML processor reads through and in [`crate::read()`]: `xsd:integer` and `xsd:long`
+/// engine an RML processor reads through and in the tests' oracle: `xsd:integer` and `xsd:long`
 /// (`int64`), `xsd:int` (`int32`), `xsd:boolean` and `xsd:date` without a time zone. Everything
 /// else is kept as text with its datatype in the mapping: a float or a decimal has more than one
 /// text per value, and engines disagree on which one a cast writes.

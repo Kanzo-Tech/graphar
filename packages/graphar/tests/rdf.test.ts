@@ -1,19 +1,21 @@
 /**
  * `conformance/rdf`, the graphs `graphar-rdf`'s example writes from
  * `crates/graphar-rdf/tests/data/people.ttl` and each of its three shape documents, attached to a
- * native DuckDB and read back as RDF.
+ * native DuckDB and read back as RDF, and compared with the `expected.nt` beside each: the triples
+ * graphar-rdf's oracle reads from the same files, with no SQL in the way.
  */
 
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 
-import type { Quad, Term } from '@rdfjs/types';
 import { DataFactory, Parser } from 'n3';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { attach, GraphArError, type Rdf, type Resolve, type TriplePattern } from '../src/index.js';
-import { engine } from './engine.js';
+import { attach, GraphArError, type Resolve } from '../src/index.js';
+import { rdf, type Rdf, type TriplePattern } from '../src/rdf.js';
+import { engine, type TestEngine } from './engine.js';
+import { line, lines } from './nt.js';
 
 const RDF = resolvePath(import.meta.dirname, '../../../conformance/rdf');
 const DATA = resolvePath(import.meta.dirname, '../../../crates/graphar-rdf/tests/data');
@@ -35,29 +37,12 @@ async function copy(from: string, file: string, edit: ((text: string) => string)
   return dir;
 }
 
-const term = (t: Term): string => {
-  if (t.termType === 'NamedNode') return `<${t.value}>`;
-  if (t.termType === 'Literal') {
-    const tail = t.language !== '' ? `@${t.language}` : t.datatype.value === `${XSD}string` ? '' : `^^<${t.datatype.value}>`;
-    return `${JSON.stringify(t.value)}${tail}`;
-  }
-  throw new Error(`a ${t.termType}`);
-};
-const line = (q: Quad) => `${term(q.subject)} ${term(q.predicate)} ${term(q.object)}`;
 
-/** `people.ttl` as it reads back: bob's age and `active` in their canonical forms. */
-const canonical = async (): Promise<string[]> =>
-  new Parser()
-    .parse(await readFile(join(DATA, 'people.ttl'), 'utf8'))
-    .map(line)
-    .map((l) => l.replace(`"031"^^<${XSD}integer>`, `"31"^^<${XSD}integer>`).replace(`"0"^^<${XSD}boolean>`, `"false"^^<${XSD}boolean>`))
-    .sort();
+/** The oracle's triples of the graph in `dir`: its `expected.nt`. */
+const expectedOf = async (dir: string): Promise<string[]> =>
+  new Parser({ format: 'N-Triples' }).parse(await readFile(join(dir, 'expected.nt'), 'utf8')).map(line).sort();
 
-const all = async (r: Rdf, pattern?: TriplePattern): Promise<string[]> => {
-  const out: string[] = [];
-  for await (const q of r.triples(pattern)) out.push(line(q));
-  return out.sort();
-};
+const all = (e: TestEngine, r: Rdf, pattern?: TriplePattern): Promise<string[]> => lines(e, r.match(pattern).sql);
 
 describe.each([
   ['shacl', 'people.shacl.ttl'],
@@ -66,11 +51,11 @@ describe.each([
 ] as const)('attach over the graph written with %s', async (syntax, source) => {
   const e = await engine();
   const g = await attach(e, `rdf_${syntax}`, under(join(RDF, syntax)), { entry });
-  const r = g.rdf!;
+  const r = (await rdf(g))!;
 
-  it('reads back every triple it was written from, in canonical form', async () => {
-    const expected = await canonical();
-    const got = await all(r);
+  it('reads exactly the triples the oracle reads', async () => {
+    const expected = await expectedOf(join(RDF, syntax));
+    const got = await all(e, r);
     expect(got).toEqual(expected);
     expect(new Set(got).size).toBe(got.length);
   });
@@ -83,7 +68,7 @@ describe.each([
   it('reads a triple pattern from only the maps that can make it', async () => {
     const { namedNode, literal } = DataFactory;
     const ex = (p: string) => namedNode(`https://example.org/${p}`);
-    const every = await all(r);
+    const every = await all(e, r);
     const patterns: [TriplePattern, (l: string) => boolean][] = [
       [{ subject: ex('alice') }, (l) => l.startsWith('<https://example.org/alice> ')],
       [{ predicate: namedNode('http://xmlns.com/foaf/0.1/name') }, (l) => l.includes(' <http://xmlns.com/foaf/0.1/name> ')],
@@ -98,7 +83,7 @@ describe.each([
     ];
     for (const [pattern, keep] of patterns) {
       const expected = every.filter(keep);
-      expect(await all(r, pattern)).toEqual(expected);
+      expect(await all(e, r, pattern)).toEqual(expected);
     }
     expect(every.filter((l) => l.endsWith(' "Alice"'))).toHaveLength(1);
     // A predicate only one edge type has reads only that edge type's relation.
@@ -158,25 +143,26 @@ describe.each([
   });
 
   it('is still the Graph attach answers for any graph', async () => {
-    expect(await g.vertex('Person', 0)).toMatchObject({ subject: 'https://example.org/alice', name: 'Alice' });
+    expect((await e.rows(g.vertex('Person', 0).sql))[0]).toMatchObject({ subject: 'https://example.org/alice', name: 'Alice' });
     expect(g.vertexTypes.map((v) => v.count)).toEqual([1, 4]);
   });
 });
 
-describe('attach and the mapping', async () => {
+describe('rdf and the mapping', async () => {
   const e = await engine();
 
   it('reads no RDF where the graph document names no mapping', async () => {
     await using sample = await attach(e, 'sample', under(SAMPLE), { entry: 'sample.graph.yml' });
-    expect(sample.rdf).toBeUndefined();
+    expect(await rdf(sample)).toBeNull();
   });
 
-  it('refuses a mapping the graph document names and that does not read, and gives the catalog back', async () => {
+  it('refuses a mapping the graph document names and that does not read, and the graph stays attached as GraphAr', async () => {
     const dir = await copy(join(RDF, 'shacl'), 'mapping.ttl', null);
-    const err = await attach(e, 'none', under(dir), { entry }).catch((x: unknown) => x);
+    await using g = await attach(e, 'none', under(dir), { entry });
+    const err = await rdf(g).catch((x: unknown) => x);
     expect(err).toBeInstanceOf(GraphArError);
     expect((err as GraphArError).code).toBe('unreadable');
-    expect(await e.rows(`SELECT * FROM duckdb_databases() WHERE database_name = 'none'`)).toEqual([]);
+    expect((await e.rows(g.vertex('Person', 0).sql))[0]).toMatchObject({ name: 'Alice' });
   });
 
   it.each([
@@ -192,10 +178,9 @@ describe('attach and the mapping', async () => {
       expect(edited).not.toBe(t);
       return edited;
     });
-    const err = await attach(e, 'refused', under(dir), { entry }).catch((x: unknown) => x);
+    await using g = await attach(e, 'refused', under(dir), { entry });
+    const err = await rdf(g).catch((x: unknown) => x);
     expect(err).toBeInstanceOf(GraphArError);
     expect((err as GraphArError).code).toBe(code);
-    // The catalog is given back.
-    expect(await e.rows(`SELECT * FROM duckdb_databases() WHERE database_name = 'refused'`)).toEqual([]);
   });
 });

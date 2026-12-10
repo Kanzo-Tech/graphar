@@ -19,9 +19,10 @@
 //! - [`write()`] streams the subjects, places every triple by the schema and writes the graph,
 //!   each chunk one row group whose Parquet `Statistics` carry its distinct counts, then the
 //!   mapping, then the shape document as it was read, then the information files.
-//! - [`read()`] is the plan evaluated over the written tables, natively: the triples it reads are
-//!   the triples [`write()`] was given, up to the canonical lexical form of a literal
-//!   (**Statement R**). The same holds through a processor that runs the mapping on the tables, up
+//! - The plan evaluated over the written tables, natively, gives back the triples [`write()`] was
+//!   given, up to the canonical lexical form of a literal
+//!   (**Statement R**). That evaluation is the tests' oracle (`tests/oracle`), not an API: a graph
+//!   is read in production by the host's engine, on demand (`@kanzo-tech/graphar`). The same holds through a processor that runs the mapping on the tables, up
 //!   to the relabelling of blank nodes (RDF graph isomorphism); `conformance/rml` runs Morph-KGC
 //!   and RMLMapper on it, and checks that AlgeMapLoom translates
 //!   `mapping.ttl` into the same plan.
@@ -57,7 +58,6 @@
 
 mod mapping;
 mod plan;
-mod read;
 mod schema;
 pub mod shapes;
 mod term;
@@ -65,7 +65,6 @@ mod write;
 
 pub use mapping::{MAPPING_BASE, mapping, rml};
 pub use plan::{Expr, Map, Plan, Source, plan};
-pub use read::read;
 pub use schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Storage, VertexType};
 pub use write::{Options, Subject, Written, write};
 

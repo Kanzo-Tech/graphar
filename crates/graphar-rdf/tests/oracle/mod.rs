@@ -1,9 +1,15 @@
-//! A GraphAr graph and its schema back to triples: its plan, evaluated natively.
+//! **The oracle**: a GraphAr graph and its schema back to triples, its plan evaluated natively
+//! over the tables, with no SQL and no `mapping.ttl` in the way. A test fixture, not an API: it
+//! reads every table into memory, which only the small graphs of the tests afford. It is what
+//! `round_trip.rs` holds the writer to, and what the `write` example writes as `expected.nt`
+//! beside each graph of `conformance/rdf`, the triples every other reader of those graphs — the
+//! package's SQL, Morph-KGC, RMLMapper — is compared with. A reader for production is the host's
+//! engine, on demand: `@kanzo-tech/graphar`.
 
 use std::collections::HashMap;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Date32Type, Int32Type, Int64Type};
+use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::DataType as Arrow;
 use graphar_info::{GraphInfo, VertexInfo};
@@ -13,10 +19,7 @@ use graphar_parquet::{
 use object_store::{ObjectStore, path::Path};
 use oxrdf::{BlankNode, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 
-use crate::plan::{Expr, Source, plan};
-use crate::schema::{Error, Schema};
-use crate::term::civil;
-use crate::{RDF_TYPE, SUBJECT};
+use graphar_rdf::{Error, Expr, RDF_TYPE, SUBJECT, Schema, Source, plan};
 
 /// **The triples of the graph under `root`**: its [`plan`] evaluated over the tables — for each
 /// map, each row of its source, and of it the triple of each branch whose three terms are bound.
@@ -339,7 +342,10 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
         Arrow::Int64 => each(&|i| array.as_primitive::<Int64Type>().value(i).to_string()),
         Arrow::Int32 => each(&|i| array.as_primitive::<Int32Type>().value(i).to_string()),
         Arrow::Boolean => each(&|i| array.as_boolean().value(i).to_string()),
-        Arrow::Date32 => each(&|i| civil(array.as_primitive::<Date32Type>().value(i))),
+        // `YYYY-MM-DD`, Arrow's display of a date, which is `xsd:date`'s lexical form.
+        Arrow::Date32 => {
+            each(&|i| arrow_cast::display::array_value_to_string(array, i).unwrap_or_default())
+        }
         other => return Err(Error::Invalid(format!("a column of {other}"))),
     })
 }

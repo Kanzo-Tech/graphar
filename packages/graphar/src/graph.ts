@@ -1,12 +1,12 @@
 /**
- * The graph, as a consumer reads it: its types and their properties, the reads a view over it
- * makes, and patterns across types translated to SQL — with no name of the format in sight. Every
- * column a consumer needs it is handed by an object here; it never writes one.
+ * The graph, as a consumer reads it: its types and their properties, and every read as SQL over
+ * its views — a vertex, the edges of a type, a property's common values, patterns across types —
+ * with no name of the format in sight. The host runs the SQL, on its engine, when and as it
+ * wants: nothing here runs a query. Every column a consumer needs it is handed by an object here;
+ * it never writes one.
  */
 
 import { GraphArError } from './error.js';
-import type { Engine, Table } from './attach.js';
-import type { Rdf } from './rdf.js';
 
 /** What every read that can be stopped takes. */
 export interface Signal {
@@ -23,30 +23,29 @@ export interface Graph {
   readonly vertexTypes: readonly VertexType[];
   /** In the order of the graph document's `edges`. */
   readonly edgeTypes: readonly EdgeType[];
-  /** The graph read as RDF, when its document names a mapping; absent otherwise. */
-  readonly rdf?: Rdf;
-  /** The properties of one vertex, by name, or `null` when the type has no vertex of that index. */
-  vertex(type: string, index: number, options?: Signal): Promise<Readonly<Record<string, unknown>> | null>;
-  /** Every edge of an edge type, by {@link EdgeType.name}: the index of each end, in the order stored. */
-  links(edgeType: string, options?: Signal): Promise<{ readonly src: Uint32Array; readonly dst: Uint32Array }>;
+  /** The graph document's `extra_info`, in order: what a reading over the graph looks up in it. */
+  readonly extraInfo: readonly (readonly [string, string])[];
   /**
-   * The edges at one vertex, each with the vertex at its other end, ordered by edge type as the graph
-   * lists them, `out` before `in`, then the other end's index: `out` where it is the source,
-   * `in` where it is the destination, `both` (the default) for either. An edge of an undirected
-   * type is read as stored, so it is `out` at the end GraphAr keeps as its source.
+   * The text of a file beside the graph, by its path relative to the graph document's directory,
+   * read through the engine as the graph's own files are: what `extra_info` names, read.
    */
-  neighbours(type: string, index: number, options?: Signal & { readonly direction?: 'out' | 'in' | 'both' }): Promise<Neighbour[]>;
+  text(path: string, options?: Signal): Promise<string>;
   /**
-   * The vertices with a string property that contains `text`, case aside: at most `limit` (20 by
-   * default), in the order type, index, property.
+   * One vertex as SQL: its row of the type's {@link VertexType.table} — the index, then every
+   * property by its name — and no row when the type has no vertex of that index.
    */
-  search(text: string, options?: Signal & { readonly limit?: number }): Promise<Match[]>;
+  vertex(type: string, index: number): { readonly sql: string };
   /**
-   * The most common values of a property of a vertex or an edge type, as text, each with how many
-   * times it occurs; the members of a list, for a list. At most `limit` (10 by default), the most
-   * common first. Read with one query when asked: nothing keeps them.
+   * Every edge of an edge type, by {@link EdgeType.name}, as SQL: a row per edge, in the order
+   * stored, `src` and `dst` the index of each end within its type, as `UINTEGER`.
    */
-  values(type: string, property: string, options?: Signal & { readonly limit?: number }): Promise<Value[]>;
+  links(edgeType: string): { readonly sql: string };
+  /**
+   * The most common values of a property of a vertex or an edge type as SQL: a row per value,
+   * `value` its text and `count` how many times it occurs, as `DOUBLE`; the members of a list, for
+   * a list. At most `limit` rows (10 by default), the most common first.
+   */
+  values(type: string, property: string, options?: { readonly limit?: number }): { readonly sql: string };
   /**
    * A fixed-length pattern across types — vertex, edge, vertex, … — as one SQL query, the way
    * SQL/PGQ's `GRAPH_TABLE (… MATCH … COLUMNS …)` reads: a row per match, a column per entry of
@@ -129,32 +128,6 @@ export interface Stats {
   readonly distinct?: { readonly exact: number } | { readonly atLeast: number; readonly atMost: number };
 }
 
-/** An edge at a vertex, from {@link Graph.neighbours}. */
-export interface Neighbour {
-  /** The edge type's {@link EdgeType.name}. */
-  readonly edgeType: string;
-  readonly direction: 'out' | 'in';
-  /** The vertex at the other end: its type and index. */
-  readonly type: string;
-  readonly index: number;
-  /** The edge's properties, by name. */
-  readonly properties: Readonly<Record<string, unknown>>;
-}
-
-/** A vertex {@link Graph.search} found, and the value that matched. */
-export interface Match {
-  readonly type: string;
-  readonly index: number;
-  readonly property: string;
-  readonly value: string;
-}
-
-/** A value of a property and how often it occurs, from {@link Graph.values}. */
-export interface Value {
-  readonly value: string;
-  readonly count: number;
-}
-
 /** A vertex in a {@link Pattern}. */
 export interface VertexPattern {
   /** The variable a column or a `where` names it by. */
@@ -186,14 +159,13 @@ export interface Column {
   readonly property?: Property;
 }
 
-/** A single-quoted SQL string literal. */
-const lit = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 /** A quoted SQL identifier. */
 const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
-/** What {@link graphOf} is built from: the attachment's types, the engine and the detach. */
+/** What {@link graphOf} is built from: the attachment's types, its files and the detach. */
 export interface Parts {
-  readonly engine: Engine;
+  readonly extraInfo: readonly (readonly [string, string])[];
+  readonly texts: (paths: readonly string[], signal: AbortSignal | undefined) => Promise<string[]>;
   readonly vertexTypes: readonly VertexType[];
   readonly edgeTypes: readonly EdgeType[];
   readonly detach: () => Promise<void>;
@@ -207,17 +179,7 @@ type Element =
   | { readonly kind: 'edge'; readonly alias: string; readonly named: boolean; readonly of: EdgeType; readonly near: string; readonly far: string; readonly where?: string | undefined };
 
 /** The {@link Graph} over an attached graph's views. */
-export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Graph {
-  const quiet = new AbortController().signal;
-  const query = async (sql: string, signal: AbortSignal | undefined): Promise<Table> => {
-    signal?.throwIfAborted();
-    try {
-      return await engine.query(sql, { signal: signal ?? quiet });
-    } catch (cause) {
-      signal?.throwIfAborted();
-      throw new GraphArError('engine', `the engine refused: ${sql.slice(0, 200)}`, { cause });
-    }
-  };
+export function graphOf({ extraInfo, texts, vertexTypes, edgeTypes, detach }: Parts): Graph {
   const vertexType = (type: string): VertexType => {
     const v = vertexTypes.find((t) => t.type === type);
     if (!v) throw new GraphArError('unknown', `the graph has no vertex type \`${type}\``);
@@ -228,8 +190,6 @@ export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Grap
     if (!e) throw new GraphArError('unknown', `the graph has no edge type \`${name}\``);
     return e;
   };
-  const record = (answer: Table, row: number, properties: readonly Property[]): Record<string, unknown> =>
-    Object.fromEntries(properties.map((p) => [p.name, answer.getChild(p.name)?.get(row) ?? null]));
   const limitOf = (limit: number | undefined, fallback: number): number => {
     const n = limit ?? fallback;
     if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`limit ${n} is not a count`);
@@ -322,75 +282,21 @@ export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Grap
   const graph: Graph = {
     vertexTypes,
     edgeTypes,
+    extraInfo,
+    text: async (path, options = {}) => (await texts([path], options.signal))[0]!,
 
-    async vertex(type, index, options = {}) {
+    vertex(type, index) {
       const v = vertexType(type);
-      if (!Number.isSafeInteger(index) || index < 0 || index >= v.count) return null;
-      const answer = await query(`SELECT * FROM ${v.table} WHERE ${ident(v.index)} = ${index}`, options.signal);
-      return answer.numRows === 0 ? null : record(answer, 0, v.properties);
+      if (!Number.isSafeInteger(index)) throw new RangeError(`index ${index} is not an integer`);
+      return { sql: `SELECT * FROM ${v.table} WHERE ${ident(v.index)} = ${index}` };
     },
 
-    async links(name, options = {}) {
+    links(name) {
       const e = edgeType(name);
-      const answer = await query(
-        `SELECT CAST(${ident(e.src)} AS UINTEGER) AS s, CAST(${ident(e.dst)} AS UINTEGER) AS d FROM ${e.table}`,
-        options.signal,
-      );
-      const src = new Uint32Array(answer.numRows);
-      const dst = new Uint32Array(answer.numRows);
-      const s = answer.getChild('s')!;
-      const d = answer.getChild('d')!;
-      for (let i = 0; i < answer.numRows; i++) {
-        src[i] = Number(s.get(i));
-        dst[i] = Number(d.get(i));
-      }
-      return { src, dst };
+      return { sql: `SELECT CAST(${ident(e.src)} AS UINTEGER) AS src, CAST(${ident(e.dst)} AS UINTEGER) AS dst FROM ${e.table}` };
     },
 
-    async neighbours(type, index, options = {}) {
-      const v = vertexType(type);
-      const direction = options.direction ?? 'both';
-      const ends = edgeTypes.flatMap((e) => [
-        ...(direction !== 'in' && e.srcType === v.type ? [{ e, at: e.src, other: e.dst, type: e.dstType, direction: 'out' as const }] : []),
-        ...(direction !== 'out' && e.dstType === v.type ? [{ e, at: e.dst, other: e.src, type: e.srcType, direction: 'in' as const }] : []),
-      ]);
-      const answers = await Promise.all(
-        ends.map(({ e, at, other }) =>
-          query(
-            `SELECT CAST(${ident(other)} AS UINTEGER) AS ${ident(`${HIDDEN}other`)}, * FROM ${e.table} WHERE ${ident(at)} = ${index} ORDER BY 1`,
-            options.signal,
-          ),
-        ),
-      );
-      return ends.flatMap(({ e, type: otherType, direction: d }, n) => {
-        const answer = answers[n]!;
-        const other = answer.getChild(`${HIDDEN}other`)!;
-        return Array.from({ length: answer.numRows }, (_, row) => ({
-          edgeType: e.name, direction: d, type: otherType, index: Number(other.get(row)), properties: record(answer, row, e.properties),
-        }));
-      });
-    },
-
-    async search(text, options = {}) {
-      const limit = limitOf(options.limit, 20);
-      if (text === '' || limit === 0) return [];
-      const selects = vertexTypes.flatMap((v, t) =>
-        v.properties
-          .filter((p) => p.type === 'VARCHAR')
-          .map(
-            (p) => `SELECT ${t} AS t, CAST(${ident(v.index)} AS UINTEGER) AS i, ${lit(p.name)} AS p, ${ident(p.name)} AS v
-              FROM ${v.table} WHERE contains(lower(${ident(p.name)}), lower(${lit(text)}))`,
-          ),
-      );
-      if (selects.length === 0) return [];
-      const answer = await query(`${selects.join(' UNION ALL ')} ORDER BY t, i, p LIMIT ${limit}`, options.signal);
-      const [t, i, p, v] = ['t', 'i', 'p', 'v'].map((c) => answer.getChild(c)!);
-      return Array.from({ length: answer.numRows }, (_, row) => ({
-        type: vertexTypes[Number(t!.get(row))]!.type, index: Number(i!.get(row)), property: String(p!.get(row)), value: String(v!.get(row)),
-      }));
-    },
-
-    async values(type, property, options = {}) {
+    values(type, property, options = {}) {
       const limit = limitOf(options.limit, 10);
       const of = vertexTypes.find((t) => t.type === type) ?? edgeTypes.find((t) => t.name === type);
       if (!of) throw new GraphArError('unknown', `the graph has no vertex or edge type \`${type}\``);
@@ -398,13 +304,10 @@ export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Grap
       if (!p) throw new GraphArError('unknown', `\`${type}\` has no property \`${property}\``);
       const column = ident(p.name);
       const rows = p.list ? `(SELECT unnest(${column}) AS ${column} FROM ${of.table})` : of.table;
-      const answer = await query(
-        `SELECT CAST(${column} AS VARCHAR) AS v, CAST(count(*) AS DOUBLE) AS n FROM ${rows}
-          WHERE ${column} IS NOT NULL GROUP BY 1 ORDER BY n DESC, v LIMIT ${limit}`,
-        options.signal,
-      );
-      const [v, n] = ['v', 'n'].map((c) => answer.getChild(c)!);
-      return Array.from({ length: answer.numRows }, (_, row) => ({ value: String(v!.get(row)), count: Number(n!.get(row)) }));
+      return {
+        sql: `SELECT CAST(${column} AS VARCHAR) AS value, CAST(count(*) AS DOUBLE) AS count FROM ${rows}
+          WHERE ${column} IS NOT NULL GROUP BY 1 ORDER BY count DESC, value LIMIT ${limit}`,
+      };
     },
 
     match(pattern, options = {}) {
