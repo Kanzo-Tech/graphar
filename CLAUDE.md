@@ -27,7 +27,7 @@
   and `pnpm install && pnpm build:wasm && pnpm typecheck && pnpm test && pnpm build`.
 - `@kanzo-tech/graphar` links no engine: every file it reads goes through the host's DuckDB, by the
   name the host's `resolve` gives it, and every file it writes through the host's `put`. Only
-  `/write` loads WASM: `bindings/graphar-rdf`, graphar-rdf's writer for wasm32, built into `pkg/` by
+  `/write` loads WASM: `packages/graphar/wasm`, graphar-rdf's writer for wasm32, built into `pkg/` by
   `pnpm build:wasm` with wasm-bindgen-cli at the exact version of the `wasm-bindgen` crate.
 - Releases are GitHub Releases (`.github/workflows/release.yml`, see the README): the tag `v<version>`
   must equal every crate's and package's `version`, the release body is the release notes, and there

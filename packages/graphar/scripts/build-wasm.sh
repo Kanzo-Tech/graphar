@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds packages/graphar/pkg/ from bindings/graphar-rdf: the module `@kanzo-tech/graphar/write`
+# Builds packages/graphar/pkg/ from packages/graphar/wasm: the module `@kanzo-tech/graphar/write`
 # loads, and the only one the package carries. pkg/ is gitignored and in the published tarball.
 #
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the exact version of the
