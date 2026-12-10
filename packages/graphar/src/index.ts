@@ -5,8 +5,6 @@ export type {
   EdgePattern,
   EdgeType,
   Graph,
-  Match,
-  Neighbour,
   Pattern,
   Property,
   Signal,
@@ -15,17 +13,3 @@ export type {
   VertexPattern,
   VertexType,
 } from './graph.js';
-export {
-  MAPPING_FILE,
-  MAPPING_KEY,
-  SHAPES_KEY,
-  TRIPLE_COLUMNS,
-  type Labelled,
-  type Rdf,
-  type RdfEdgeType,
-  type RdfProperty,
-  type RdfVertexType,
-  type Shapes,
-  type TermType,
-  type TriplePattern,
-} from './rdf.js';

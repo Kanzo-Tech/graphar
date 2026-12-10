@@ -51,30 +51,6 @@ describe('Graph over the sample', async () => {
     expect([...src].map((s, i) => [s, dst[i]]).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!)).toEqual([[0, 0], [2, 1], [6, 0], [6, 2]]);
   });
 
-  it('reads the edges at a vertex, in each direction', async () => {
-    const all = await g.neighbours('person', 0);
-    expect(all.map((n) => [n.edgeType, n.direction, n.type, n.index, n.properties])).toEqual([
-      ['person_knows_person', 'out', 'person', 1, { weight: 0.5 }],
-      ['person_knows_person', 'out', 'person', 2, { weight: 0.25 }],
-      ['person_knows_person', 'out', 'person', 6, { weight: 1.5 }],
-      ['person_knows_person', 'in', 'person', 1, { weight: 0.125 }],
-      ['person_knows_person', 'in', 'person', 6, { weight: 3 }],
-      ['person_created_software', 'out', 'software', 0, {}],
-    ]);
-    expect((await g.neighbours('software', 0, { direction: 'in' })).map((n) => [n.type, n.index])).toEqual([['person', 0], ['person', 6]]);
-    expect(await g.neighbours('software', 0, { direction: 'out' })).toEqual([]);
-  });
-
-  it('searches the string properties, case aside', async () => {
-    expect(await g.search('AN')).toEqual([
-      { type: 'person', index: 0, property: 'name', value: 'ana' },
-      { type: 'nickname', index: 0, property: 'value', value: 'annie' },
-      { type: 'nickname', index: 1, property: 'value', value: 'an' },
-    ]);
-    expect(await g.search('AN', { limit: 1 })).toHaveLength(1);
-    expect(await g.search("o'")).toEqual([]);
-  });
-
   it('counts the most common values of a property', async () => {
     expect(await g.values('person', 'active')).toEqual([{ value: 'true', count: 4 }, { value: 'false', count: 2 }]);
     expect(await g.values('person_knows_person', 'weight', { limit: 1 })).toHaveLength(1);
@@ -162,6 +138,8 @@ describe('reach between types two paths join', () => {
   });
   const g = graphOf({
     engine: { query: () => Promise.reject(new Error('no engine')) },
+    extraInfo: [],
+    texts: () => Promise.reject(new Error('no files')),
     vertexTypes: [vertex('person'), vertex('university')],
     edgeTypes: [edge('person', 'studied', 'university'), edge('person', 'taught', 'university')],
     detach: async () => {},

@@ -1,7 +1,7 @@
 {
   "name": "@kanzo-tech/graphar",
   "version": "0.1.0-alpha.3",
-  "description": "An Apache GraphAr graph attached to the host's DuckDB and read as a Graph: its types, properties and their Parquet statistics, a vertex, the edges of a type or at a vertex, search, and patterns across types as SQL, over a view per vertex and edge type; and, for a graph whose document names an RML-Core mapping, the graph read as RDF: its types with their IRIs and labels, and triple patterns as SQL over the views. No engine of its own: everything but `/write` is TypeScript, and `/write` loads graphar-rdf's writer built for wasm32.",
+  "description": "An Apache GraphAr graph attached to the host's DuckDB and read as a Graph: its types, properties and their Parquet statistics, a vertex, the edges of a type, common values, and patterns across types as SQL, over a view per vertex and edge type. `/rdf` reads a graph whose document names an RML-Core mapping as RDF: its types with their IRIs and labels, and triple patterns as SQL over the same views. `/write` writes an RDF graph as GraphAr through graphar-rdf's writer built for wasm32, the one entry that loads WebAssembly.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -27,6 +27,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./rdf": {
+      "types": "./dist/rdf.d.ts",
+      "import": "./dist/rdf.js"
     },
     "./write": {
       "types": "./dist/write.d.ts",

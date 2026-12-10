@@ -6,7 +6,6 @@
 
 import { GraphArError } from './error.js';
 import type { Engine, Table } from './attach.js';
-import type { Rdf } from './rdf.js';
 
 /** What every read that can be stopped takes. */
 export interface Signal {
@@ -23,24 +22,17 @@ export interface Graph {
   readonly vertexTypes: readonly VertexType[];
   /** In the order of the graph document's `edges`. */
   readonly edgeTypes: readonly EdgeType[];
-  /** The graph read as RDF, when its document names a mapping; absent otherwise. */
-  readonly rdf?: Rdf;
+  /** The graph document's `extra_info`, in order: what a reading over the graph looks up in it. */
+  readonly extraInfo: readonly (readonly [string, string])[];
+  /**
+   * The text of a file beside the graph, by its path relative to the graph document's directory,
+   * read through the engine as the graph's own files are: what `extra_info` names, read.
+   */
+  text(path: string, options?: Signal): Promise<string>;
   /** The properties of one vertex, by name, or `null` when the type has no vertex of that index. */
   vertex(type: string, index: number, options?: Signal): Promise<Readonly<Record<string, unknown>> | null>;
   /** Every edge of an edge type, by {@link EdgeType.name}: the index of each end, in the order stored. */
   links(edgeType: string, options?: Signal): Promise<{ readonly src: Uint32Array; readonly dst: Uint32Array }>;
-  /**
-   * The edges at one vertex, each with the vertex at its other end, ordered by edge type as the graph
-   * lists them, `out` before `in`, then the other end's index: `out` where it is the source,
-   * `in` where it is the destination, `both` (the default) for either. An edge of an undirected
-   * type is read as stored, so it is `out` at the end GraphAr keeps as its source.
-   */
-  neighbours(type: string, index: number, options?: Signal & { readonly direction?: 'out' | 'in' | 'both' }): Promise<Neighbour[]>;
-  /**
-   * The vertices with a string property that contains `text`, case aside: at most `limit` (20 by
-   * default), in the order type, index, property.
-   */
-  search(text: string, options?: Signal & { readonly limit?: number }): Promise<Match[]>;
   /**
    * The most common values of a property of a vertex or an edge type, as text, each with how many
    * times it occurs; the members of a list, for a list. At most `limit` (10 by default), the most
@@ -129,26 +121,6 @@ export interface Stats {
   readonly distinct?: { readonly exact: number } | { readonly atLeast: number; readonly atMost: number };
 }
 
-/** An edge at a vertex, from {@link Graph.neighbours}. */
-export interface Neighbour {
-  /** The edge type's {@link EdgeType.name}. */
-  readonly edgeType: string;
-  readonly direction: 'out' | 'in';
-  /** The vertex at the other end: its type and index. */
-  readonly type: string;
-  readonly index: number;
-  /** The edge's properties, by name. */
-  readonly properties: Readonly<Record<string, unknown>>;
-}
-
-/** A vertex {@link Graph.search} found, and the value that matched. */
-export interface Match {
-  readonly type: string;
-  readonly index: number;
-  readonly property: string;
-  readonly value: string;
-}
-
 /** A value of a property and how often it occurs, from {@link Graph.values}. */
 export interface Value {
   readonly value: string;
@@ -186,14 +158,14 @@ export interface Column {
   readonly property?: Property;
 }
 
-/** A single-quoted SQL string literal. */
-const lit = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 /** A quoted SQL identifier. */
 const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
-/** What {@link graphOf} is built from: the attachment's types, the engine and the detach. */
+/** What {@link graphOf} is built from: the attachment's types, the engine, the files and the detach. */
 export interface Parts {
   readonly engine: Engine;
+  readonly extraInfo: readonly (readonly [string, string])[];
+  readonly texts: (paths: readonly string[], signal: AbortSignal | undefined) => Promise<string[]>;
   readonly vertexTypes: readonly VertexType[];
   readonly edgeTypes: readonly EdgeType[];
   readonly detach: () => Promise<void>;
@@ -207,7 +179,7 @@ type Element =
   | { readonly kind: 'edge'; readonly alias: string; readonly named: boolean; readonly of: EdgeType; readonly near: string; readonly far: string; readonly where?: string | undefined };
 
 /** The {@link Graph} over an attached graph's views. */
-export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Graph {
+export function graphOf({ engine, extraInfo, texts, vertexTypes, edgeTypes, detach }: Parts): Graph {
   const quiet = new AbortController().signal;
   const query = async (sql: string, signal: AbortSignal | undefined): Promise<Table> => {
     signal?.throwIfAborted();
@@ -322,6 +294,8 @@ export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Grap
   const graph: Graph = {
     vertexTypes,
     edgeTypes,
+    extraInfo,
+    text: async (path, options = {}) => (await texts([path], options.signal))[0]!,
 
     async vertex(type, index, options = {}) {
       const v = vertexType(type);
@@ -345,49 +319,6 @@ export function graphOf({ engine, vertexTypes, edgeTypes, detach }: Parts): Grap
         dst[i] = Number(d.get(i));
       }
       return { src, dst };
-    },
-
-    async neighbours(type, index, options = {}) {
-      const v = vertexType(type);
-      const direction = options.direction ?? 'both';
-      const ends = edgeTypes.flatMap((e) => [
-        ...(direction !== 'in' && e.srcType === v.type ? [{ e, at: e.src, other: e.dst, type: e.dstType, direction: 'out' as const }] : []),
-        ...(direction !== 'out' && e.dstType === v.type ? [{ e, at: e.dst, other: e.src, type: e.srcType, direction: 'in' as const }] : []),
-      ]);
-      const answers = await Promise.all(
-        ends.map(({ e, at, other }) =>
-          query(
-            `SELECT CAST(${ident(other)} AS UINTEGER) AS ${ident(`${HIDDEN}other`)}, * FROM ${e.table} WHERE ${ident(at)} = ${index} ORDER BY 1`,
-            options.signal,
-          ),
-        ),
-      );
-      return ends.flatMap(({ e, type: otherType, direction: d }, n) => {
-        const answer = answers[n]!;
-        const other = answer.getChild(`${HIDDEN}other`)!;
-        return Array.from({ length: answer.numRows }, (_, row) => ({
-          edgeType: e.name, direction: d, type: otherType, index: Number(other.get(row)), properties: record(answer, row, e.properties),
-        }));
-      });
-    },
-
-    async search(text, options = {}) {
-      const limit = limitOf(options.limit, 20);
-      if (text === '' || limit === 0) return [];
-      const selects = vertexTypes.flatMap((v, t) =>
-        v.properties
-          .filter((p) => p.type === 'VARCHAR')
-          .map(
-            (p) => `SELECT ${t} AS t, CAST(${ident(v.index)} AS UINTEGER) AS i, ${lit(p.name)} AS p, ${ident(p.name)} AS v
-              FROM ${v.table} WHERE contains(lower(${ident(p.name)}), lower(${lit(text)}))`,
-          ),
-      );
-      if (selects.length === 0) return [];
-      const answer = await query(`${selects.join(' UNION ALL ')} ORDER BY t, i, p LIMIT ${limit}`, options.signal);
-      const [t, i, p, v] = ['t', 'i', 'p', 'v'].map((c) => answer.getChild(c)!);
-      return Array.from({ length: answer.numRows }, (_, row) => ({
-        type: vertexTypes[Number(t!.get(row))]!.type, index: Number(i!.get(row)), property: String(p!.get(row)), value: String(v!.get(row)),
-      }));
     },
 
     async values(type, property, options = {}) {
