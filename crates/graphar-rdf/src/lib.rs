@@ -66,7 +66,7 @@ mod write;
 pub use mapping::{MAPPING_BASE, mapping, rml};
 pub use plan::{Expr, Map, Plan, Source, plan};
 pub use schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Storage, VertexType};
-pub use write::{Options, Subject, Written, write};
+pub use write::{Layout, Options, Subject, Written, layout, write};
 
 /// `rdf:type`.
 pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";

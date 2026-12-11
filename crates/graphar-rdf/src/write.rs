@@ -15,7 +15,7 @@ use futures_util::{Stream, StreamExt};
 use graphar_info::{AdjListType, GraphInfo};
 use graphar_parquet::{
     DST_INDEX_COL, Options as Writer, SRC_INDEX_COL, write_edge_vertex_count, write_edges,
-    write_info, write_vertex_count, write_vertices,
+    write_vertex_count, write_vertices,
 };
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path};
 use oxrdf::{NamedOrBlankNode, Term, Triple};
@@ -157,16 +157,7 @@ pub async fn write(
     options: &Options,
 ) -> Result<Written, Error> {
     let schema = shapes.schema();
-    let plan = plan(schema)?;
-    let text = ::rml::rdf::write_turtle(&rml(&plan)?, Some(MAPPING_BASE))?;
-    let mut info = schema.graph_info(&options.name, options.chunk_size);
-    // The mapping and the shape document, named in the graph document: GraphAr's own extension
-    // point, so a reader finds them without guessing at file names.
-    let file = shapes.syntax().file();
-    info.extra_info.extend([
-        (MAPPING_KEY.to_owned(), MAPPING_FILE.to_owned()),
-        (SHAPES_KEY.to_owned(), file.to_owned()),
-    ]);
+    let Layout { info, files } = layout(shapes, &options.name, options.chunk_size)?;
 
     let mut subjects = pin!(subjects);
     let mut sink = Sink::new(store, root, schema, &info, options);
@@ -212,15 +203,52 @@ pub async fn write(
     }
     let (vertices, edges, count) = sink.finish().await?;
 
-    put(store, root, MAPPING_FILE, text.into_bytes()).await?;
-    put(store, root, file, shapes.text().as_bytes().to_vec()).await?;
-    write_info(store, root, &info).await?;
+    for (path, text) in files {
+        put(store, root, &path, text.into_bytes()).await?;
+    }
     Ok(Written {
         info,
         vertices,
         edges,
         triples: count,
     })
+}
+
+/// **The files of a graph that are not its data**, in the order they are put, and its information:
+/// `mapping.ttl`, the shape document as it was read, and the information files, the graph document
+/// last. A writer puts them after every chunk, so a reader that finds the graph document finds
+/// everything it names. [`write()`] puts them, and so does a host that writes the tables itself
+/// (`@kanzo-tech/graphar/write`, with its engine's `COPY`): the layout is this crate's either way.
+#[derive(Clone, Debug)]
+pub struct Layout {
+    /// The graph's information: its types, their prefixes and chunk sizes.
+    pub info: GraphInfo,
+    /// Each file, by its path under the graph's root, and its text.
+    pub files: Vec<(String, String)>,
+}
+
+/// The [`Layout`] of the graph `shapes` describe, named `name`, of chunks of `chunk_size` rows.
+///
+/// # Errors
+/// What the schema's own check refuses, and what the mapping's or the information files' writer
+/// refuses.
+pub fn layout(shapes: &Shapes, name: &str, chunk_size: u64) -> Result<Layout, Error> {
+    let schema = shapes.schema();
+    let text = ::rml::rdf::write_turtle(&rml(&plan(schema)?)?, Some(MAPPING_BASE))?;
+    let mut info = schema.graph_info(name, chunk_size);
+    // The mapping and the shape document, named in the graph document: GraphAr's own extension
+    // point, so a reader finds them without guessing at file names.
+    let file = shapes.syntax().file();
+    info.extra_info.extend([
+        (MAPPING_KEY.to_owned(), MAPPING_FILE.to_owned()),
+        (SHAPES_KEY.to_owned(), file.to_owned()),
+    ]);
+    let mut files = vec![
+        (MAPPING_FILE.to_owned(), text),
+        (file.to_owned(), shapes.text().to_owned()),
+    ];
+    files.extend(info.dump()?);
+    Ok(Layout { info, files })
 }
 
 /// A subject's triples once each, in the order of their N-Triples: the order a refusal names the

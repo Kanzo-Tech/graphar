@@ -1,50 +1,97 @@
 /**
- * `@kanzo-tech/graphar/write`: a graph written as GraphAr, through the host's `put`. The one entry
- * of the package that loads WebAssembly — `graphar-rdf`'s writer, built for wasm32 — so `attach`
- * and everything else stay free of it.
+ * `@kanzo-tech/graphar/write`: typed tables written as an Apache GraphAr graph, inside the host's
+ * DuckDB. The tables are queries — a vertex type's subjects with a typed column a property, an edge
+ * type's `(source, destination)` pairs, as `@fossil-lang/wasm`'s `program.compile()` hands a
+ * program over — and every chunk is the engine's own `COPY … TO` Parquet: no row crosses into
+ * JavaScript. What the graph is made of besides its tables — `mapping.ttl`, the shape document and
+ * the information files — is `graphar-rdf`'s `layout`, the one module this entry loads, so the
+ * Rust writer and this one lay a graph out alike.
+ *
+ * The rejected alternative is what preceded it: the producer's triples, a subject at a time, as
+ * RDF/JS quads, written out as N-Triples for `graphar-rdf`'s writer to parse and pivot back into the
+ * tables the producer's own query had built (keasy, December 2026). What would bring it back is a
+ * producer that has triples and no tables; it can still put them through `graphar-rdf`'s `write` in
+ * Rust.
  */
-
-import type { Quad } from '@rdfjs/types';
-import { Writer } from 'n3';
 
 // '../pkg/graphar_rdf_wasm.js' is wasm-bindgen's `--target web` glue, which `build:wasm` makes:
 // gitignored, and in the published tarball.
-import init, { type InitInput, writeRdf } from '../pkg/graphar_rdf_wasm.js';
+import init, { type InitInput, layout as layoutOf } from '../pkg/graphar_rdf_wasm.js';
 
-import type { attach } from './attach.js';
+import { DST_INDEX_COL, SRC_INDEX_COL, VERTEX_INDEX_COL, ident, lit, type Table } from './attach.js';
+import { GraphArError } from './error.js';
+import {
+  type EdgeInfo,
+  type VertexInfo,
+  adjListChunk,
+  edgeCount,
+  edgeName,
+  edgeVertexCount,
+  offsetChunk,
+  parseEdge,
+  parseVertex,
+  vertexChunk,
+  vertexCount,
+} from './info.js';
 import type { Shapes } from './rdf.js';
 
 export type { InitInput };
 
 /**
- * Where the graph goes: the host puts `bytes` at `path`, relative to the graph's root, and
- * resolves once it is stored. Called once per file, in the order the writer finishes them, the
- * graph document last.
+ * The engine, as the writer needs it: a statement in, an answer in columns out, and the bytes of a
+ * file a `COPY … TO` wrote — DuckDB-WASM's `copyFileToBuffer` and `dropFiles`, by their names. A
+ * native host reads the file off its disk.
  */
-export type Put = (path: string, bytes: Uint8Array, options: { readonly signal: AbortSignal }) => Promise<void>;
-
-/**
- * One subject with the type its producer gives it: the label of a vertex type, which is a shape,
- * and the subject's triples, every one with that subject.
- */
-export interface Subject {
-  readonly label: string;
-  readonly triples: readonly Quad[];
+export interface Engine {
+  query(sql: string, options: { readonly signal: AbortSignal }): Promise<Table>;
+  /** The bytes of a file a statement wrote under `name`. */
+  copyFileToBuffer(name: string): Promise<Uint8Array>;
+  /** Forget the files. A name the engine does not hold is ignored. */
+  dropFiles(names: readonly string[]): Promise<void>;
 }
 
 /**
- * An RDF graph to write: its shape document and its subjects, each with the label of its shape.
- * A subject's type is the shape it validates against, never its `rdf:type`, which is a predicate
- * like any other, and the writer assumes the label: the producer guarantees it by construction, as
- * a mapping that made each subject for a shape does. Nothing is validated but what placing checks
- * — columns, datatypes, minimum and maximum cardinality, references, the class a shape fixes. A
- * subject that comes twice is refused.
+ * Where the graph goes: the host puts `bytes` at `path`, relative to the graph's root, and
+ * resolves once it is stored. Called once per file, the graph document last.
  */
-export interface RdfSource {
-  readonly rdf: {
-    readonly shapes: Shapes;
-    readonly subjects: AsyncIterable<Subject> | Iterable<Subject>;
+export type Put = (path: string, bytes: Uint8Array, options: { readonly signal: AbortSignal }) => Promise<void>;
+
+/** One table, as a query the engine runs. */
+export interface TableQuery {
+  readonly label: string;
+  readonly sql: string;
+}
+
+/**
+ * **The tables of a graph**, as a producer that typed them hands them over — `@fossil-lang/types`'
+ * `Plan` is one, structurally:
+ *
+ * - `schema.nodes[i]` names `vertices[i]`: its label, and each property's column by `name` and its
+ *   predicate by `iri`. The query answers `subject` — an IRI, or a blank node as `_:` and its label
+ *   — and the columns, typed: a multi-valued property a list, a tagged text `STRUCT(value, lang)`,
+ *   an absent value `NULL`. One row a subject.
+ * - `schema.edges[i]` names `edges[i]`: the source and destination types and the predicate. The
+ *   query answers `(source, destination)`, the two subjects.
+ *
+ * A type is matched to the shapes' by its label, a column by its predicate, an edge type by its
+ * source, predicate and destination. A property with no predicate is not RDF, and is not written.
+ */
+export interface Tables {
+  readonly schema: {
+    readonly nodes: readonly {
+      readonly label: string;
+      readonly properties: readonly { readonly name: string; readonly iri?: string }[];
+    }[];
+    readonly edges: readonly { readonly source: string; readonly destination: string; readonly iri?: string }[];
   };
+  readonly vertices: readonly TableQuery[];
+  readonly edges: readonly TableQuery[];
+}
+
+/** A graph to write: its shape document, and its tables. */
+export interface Source {
+  readonly shapes: Shapes;
+  readonly tables: Tables;
 }
 
 /** How {@link write} writes. */
@@ -62,8 +109,6 @@ export interface Written {
   readonly vertices: readonly (readonly [string, number])[];
   /** The edges of each edge type, in the graph's order. */
   readonly edges: readonly (readonly [string, number])[];
-  /** The distinct triples written. */
-  readonly triples: number;
 }
 
 /** The module's file, beside its glue. */
@@ -72,7 +117,7 @@ const MODULE = new URL('../pkg/graphar_rdf_wasm_bg.wasm', import.meta.url);
 let booted: Promise<unknown> | null = null;
 
 /**
- * Loads the writer's module ahead of the first {@link write}, which loads it itself otherwise. A
+ * Loads the layout's module ahead of the first {@link write}, which loads it itself otherwise. A
  * bundler emits the module as an asset and the browser fetches it; Node, whose `fetch` refuses a
  * `file:` URL, hands the bytes here first. A load that failed is forgotten, so the next tries again.
  */
@@ -87,62 +132,336 @@ export function initWriter(wasm?: InitInput): Promise<unknown> {
   return booted;
 }
 
-/** The triples of a batch: what the module parses. */
-const BATCH = 4096;
-
-/** Subjects to `[label, ntriples]` pairs, a batch of about {@link BATCH} triples at a time. */
-async function* labelled(
-  subjects: AsyncIterable<Subject> | Iterable<Subject>,
-  signal: AbortSignal | undefined,
-): AsyncIterator<(readonly [string, string])[]> {
-  const writer = new Writer({ format: 'N-Triples' });
-  let batch: (readonly [string, string])[] = [];
-  let size = 0;
-  for await (const { label, triples } of subjects) {
-    batch.push([label, writer.quadsToString([...triples])]);
-    size += triples.length;
-    if (size >= BATCH) {
-      signal?.throwIfAborted();
-      yield batch;
-      batch = [];
-      size = 0;
-    }
-  }
-  signal?.throwIfAborted();
-  if (batch.length > 0) yield batch;
+/** One column of a vertex type, as `graphar-rdf` reads it. */
+interface Column {
+  readonly name: string;
+  readonly predicate: string;
+  /** `iri`, `blank`, `langString`, or a literal's datatype IRI. */
+  readonly object: string;
+  /** The GraphAr data type that holds it. */
+  readonly storage: string;
+  readonly set: boolean;
+  readonly min: number;
 }
 
+/** What `graphar-rdf`'s `layout` answers. */
+interface Layout {
+  readonly files: readonly (readonly [string, string])[];
+  readonly vertices: readonly {
+    readonly label: string;
+    readonly class?: string | null;
+    readonly blank: boolean;
+    readonly columns: readonly Column[];
+  }[];
+  readonly edges: readonly {
+    readonly label: string;
+    readonly source: string;
+    readonly destination: string;
+    readonly predicate: string;
+    readonly min: number;
+  }[];
+}
+
+const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
+const OFFSET_COL = '_graphArOffset';
+/** The column the writer joins edges on: the subject as the producer wrote it. */
+const KEY = '_graphar_key';
+
+/** Each write's temporary tables and files, its own, so two writes on one engine never meet. */
+let writes = 0;
+
+/** `n` as the eight bytes of a GraphAr count file: one little-endian `int64`. */
+function count(n: number): Uint8Array {
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigInt64(0, BigInt(n), true);
+  return bytes;
+}
+
+/** The number an answer holds in its column `n`. */
+const one = (answer: Table): number => Number(answer.getChild('n')?.get(0) ?? 0);
+
+/** A message `error()` raises, naming `what`. */
+const refuse = (what: string): string => `error(${lit(what)})`;
+
+/** A subject as GraphAr stores it: a blank node by its label, without `_:`. */
+const stored = (e: string): string => `CASE WHEN starts_with(${e}, '_:') THEN ${e}[3:] ELSE ${e} END`;
+
 /**
- * **Writes `source` as an Apache GraphAr graph** through `put`. For RDF, `graphar-rdf`'s writer:
- * a vertex type per shape and an edge type per property between shapes, each subject the type of
- * the shape its label names ({@link RdfSource}), the mapping `mapping.ttl` and the shape document
- * beside the tables, and the graph document last,
- * naming both in `extra_info`, so {@link attach} reads it back as GraphAr, and `rdf` from `@kanzo-tech/graphar/rdf` as RDF. A chunk is
- * put as soon as it fills: it streams, holding every subject's IRI, a chunk per type and a batch
- * of subjects.
+ * `e`, of the engine's type `type`, as the value of one item of a column stored as `storage`.
  *
- * A graph that does not conform to the closed reading of its shapes is refused, naming the subject
- * or the triple, and so is a subject without what its shape requires (a minimum, the class it
- * fixes); its graph document is never put: what was put before is left, uncommitted.
- *
- * @throws {Error} the writer's refusal; a rejection of `put` or of the subjects, as it came. An
- *   abort rejects with the signal's reason.
+ * A value GraphAr stores as `string` is a literal's lexical form: XML Schema's canonical decimal (no
+ * trailing zero, no point for a whole number), a date-time with its `T`, a blank node's label. An
+ * instant is a `timestamp` in milliseconds and no zone, as C++ writes one: the instant UTC's.
  */
-export async function write(put: Put, source: RdfSource, options: WriteOptions = {}): Promise<Written> {
+function item(e: string, type: string, storage: string, object: string): string {
+  switch (storage) {
+    case 'string':
+      if (object === 'blank') return stored(e);
+      if (/^DECIMAL/.test(type)) {
+        const text = `CAST(${e} AS VARCHAR)`;
+        return `CASE WHEN contains(${text}, '.') THEN regexp_replace(${text}, '\\.?0+$', '') ELSE ${text} END`;
+      }
+      if (type === 'TIMESTAMP') return `replace(CAST(${e} AS VARCHAR), ' ', 'T')`;
+      return `CAST(${e} AS VARCHAR)`;
+    case 'int64':
+      return `CAST(${e} AS BIGINT)`;
+    case 'int32':
+    case 'year':
+      return `CAST(${e} AS INTEGER)`;
+    case 'bool':
+      return `CAST(${e} AS BOOLEAN)`;
+    case 'date':
+      return `CAST(${e} AS DATE)`;
+    case 'timestamp':
+      return type === 'TIMESTAMP WITH TIME ZONE'
+        ? `CAST(epoch_ms(epoch_ms(${e})) AS TIMESTAMP_MS)`
+        : `CAST(${e} AS TIMESTAMP_MS)`;
+    case 'double':
+      return `CAST(${e} AS DOUBLE)`;
+    case 'float':
+      return `CAST(${e} AS FLOAT)`;
+    case 'langString':
+      if (!type.startsWith('STRUCT')) {
+        throw new GraphArError('invalid', `a tagged text is a STRUCT(value, lang), and this column is ${type}`);
+      }
+      return `CASE WHEN ${e} IS NULL THEN NULL ELSE struct_pack(value := CAST(struct_extract(${e}, 'value') AS VARCHAR), lang := CAST(struct_extract(${e}, 'lang') AS VARCHAR)) END`;
+    default:
+      throw new GraphArError('unsupported', `GraphAr type \`${storage}\` is none this writer stores`);
+  }
+}
+
+/** The member type of a list type, or `null` for a type that is not a list. */
+const member = (type: string): string | null => (type.endsWith('[]') ? type.slice(0, -2) : null);
+
+/**
+ * The column `column` of a vertex type, from the producer's column `e` of the engine's type `type`
+ * (`null` when the producer writes none): its values as GraphAr stores them, a set's distinct and
+ * sorted, refused when a subject has more than a single column holds or fewer than its shape
+ * requires.
+ */
+function cell(column: Column, e: string | null, type: string, at: string): string {
+  const inner = member(type);
+  let value: string;
+  if (e === null) value = 'NULL';
+  else if (column.set) {
+    const list = inner === null ? `CASE WHEN ${e} IS NULL THEN NULL ELSE [${e}] END` : e;
+    const of = inner ?? type;
+    value = `list_sort(list_distinct(list_transform(${list}, lambda x: ${item('x', of, column.storage, column.object)})))`;
+  } else if (inner !== null) {
+    value = `CASE WHEN len(${e}) > 1 THEN ${refuse(`${at} has at most one value`)} ELSE ${item(`${e}[1]`, inner, column.storage, column.object)} END`;
+  } else value = item(e, type, column.storage, column.object);
+  if (column.min === 0) return value;
+  const n = column.set ? `coalesce(len(${value}), 0)` : `CAST(${value} IS NOT NULL AS BIGINT)`;
+  return `CASE WHEN ${n} < ${column.min} THEN ${KEY_ERROR(at, n, column.min)} ELSE ${value} END`;
+}
+
+/** The refusal of a subject with `n` values of `at` and `min` required, naming the subject. */
+const KEY_ERROR = (at: string, n: string, min: number): string =>
+  `error('<' || ${ident(KEY)} || ${lit(`> does not conform: ${at} has `)} || ${n} || ${lit(` values, and its shape requires at least ${min}`)})`;
+
+/**
+ * **Writes `source` as an Apache GraphAr graph** through `put`, each table copied out of `engine`
+ * where its query answers it: per vertex type, its subjects numbered in the order of their
+ * `subject` — a vertex's internal id — and copied a chunk at a time; per edge type, its pairs as
+ * the two ids, ordered by source and then destination, a part per chunk of sources, with each
+ * part's offsets and counts; then `mapping.ttl`, the shape document and the information files, the
+ * graph document last, so `attach` reads it back as GraphAr and `rdf` from `@kanzo-tech/graphar/rdf`
+ * as RDF.
+ *
+ * **What is checked is what placing checks**, as `graphar-rdf`'s writer checks it: every table is
+ * a type of the shapes and every column a predicate of its type; a single-valued column has at most
+ * one value a subject; every subject has the minimum its shape requires of each column and edge
+ * type, and the `rdf:type` of the class its shape fixes, and no other; every edge names a subject
+ * of each of its types. A graph that breaks any of them is refused, naming the subject or the
+ * column, and its graph document is never put: what was put before is left, uncommitted.
+ *
+ * @throws {GraphArError} `unknown` for a table, a column or an edge type the shapes do not have;
+ *   the engine's refusal, as it came, for a graph that does not conform; a rejection of `put`, as
+ *   it came. An abort rejects with the signal's reason.
+ */
+export async function write(engine: Engine, put: Put, source: Source, options: WriteOptions = {}): Promise<Written> {
   const { name = 'graph', chunkSize = 1 << 20, signal } = options;
   if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new RangeError(`chunk size ${chunkSize} is not a count of rows`);
   await initWriter();
   signal?.throwIfAborted();
   const quiet = new AbortController().signal;
-  const putting = (path: string, bytes: Uint8Array) => {
+  const stop = signal ?? quiet;
+  const { shapes, tables } = source;
+  const layout = layoutOf(shapes.syntax, shapes.text, name, chunkSize) as Layout;
+  const vertexInfos = new Map<string, VertexInfo>();
+  const edgeInfos = new Map<string, EdgeInfo>();
+  for (const [path, text] of layout.files) {
+    if (path.endsWith('.vertex.yml')) {
+      const v = parseVertex(text, path);
+      vertexInfos.set(v.type, v);
+    } else if (path.endsWith('.edge.yml')) {
+      const e = parseEdge(text, path);
+      edgeInfos.set(edgeName(e), e);
+    }
+  }
+
+  const run = ++writes;
+  const temporary: string[] = [];
+  const q = (sql: string): Promise<Table> => engine.query(sql, { signal: stop });
+  const putting = (path: string, bytes: Uint8Array): Promise<void> => {
     signal?.throwIfAborted();
-    return put(path, bytes, { signal: signal ?? quiet });
+    return put(path, bytes, { signal: stop });
   };
-  const { shapes, subjects } = source.rdf;
+  let files = 0;
+  /** `select`'s answer copied out as Parquet, and put at `path`. */
+  const copy = async (select: string, path: string): Promise<void> => {
+    const file = `graphar_write_${run}_${++files}.parquet`;
+    await q(`COPY (${select}) TO ${lit(file)} (FORMAT parquet, COMPRESSION snappy)`);
+    try {
+      const bytes = await engine.copyFileToBuffer(file);
+      await putting(path, bytes);
+    } finally {
+      await engine.dropFiles([file]);
+    }
+  };
+
+  // Each table matched to a type of the shapes, before anything is written.
+  const types = layout.vertices.map((v) => v.label);
+  tables.schema.nodes.forEach((node, i) => {
+    const v = layout.vertices.find((x) => x.label === node.label);
+    if (v === undefined) {
+      throw new GraphArError('unknown', `the table \`${tables.vertices[i]?.label ?? node.label}\` is no vertex type of the shapes: ${types.join(', ')}`);
+    }
+    for (const p of node.properties) {
+      if (p.iri === undefined || (p.iri === RDF_TYPE && v.class)) continue;
+      if (!v.columns.some((c) => c.predicate === p.iri)) {
+        throw new GraphArError('unknown', `${node.label}.${p.name}: <${p.iri}> is no column of ${node.label} in the shapes`);
+      }
+    }
+  });
+  tables.schema.edges.forEach((edge) => {
+    if (!layout.edges.some((e) => e.source === edge.source && e.destination === edge.destination && e.predicate === edge.iri)) {
+      throw new GraphArError('unknown', `the edges <${edge.iri ?? ''}> from ${edge.source} to ${edge.destination} are no edge type of the shapes`);
+    }
+  });
+
   try {
-    return (await writeRdf(putting, shapes.syntax, shapes.text, labelled(subjects, signal), name, chunkSize)) as Written;
+    // Vertices: each type numbered, then copied a chunk at a time.
+    const counts: number[] = [];
+    for (const [i, v] of layout.vertices.entries()) {
+      const info = vertexInfos.get(v.label)!;
+      const group = info.property_groups[0]!;
+      const table = `graphar_write_${run}_v${i}`;
+      temporary.push(table);
+      const n = tables.schema.nodes.findIndex((x) => x.label === v.label);
+      if (n < 0) {
+        const columns = v.columns.map((c) => `NULL AS ${ident(c.name)}`).join(', ');
+        await q(`CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT NULL::BIGINT AS ${ident(VERTEX_INDEX_COL)}, NULL::VARCHAR AS ${ident(KEY)}, NULL::VARCHAR AS subject${columns ? `, ${columns}` : ''} WHERE false`);
+      } else {
+        const node = tables.schema.nodes[n]!;
+        const sql = tables.vertices[n]!.sql;
+        const described = await q(`DESCRIBE SELECT * FROM (${sql})`);
+        const typeOf = new Map<string, string>();
+        for (let r = 0; r < described.numRows; r++) {
+          typeOf.set(String(described.getChild('column_name')?.get(r)), String(described.getChild('column_type')?.get(r)));
+        }
+        const columnOf = (predicate: string): string | null => node.properties.find((p) => p.iri === predicate)?.name ?? null;
+        const cells = v.columns.map((c) => {
+          const from = columnOf(c.predicate);
+          const e = from === null ? null : `t.${ident(from)}`;
+          return `${cell(c, e, from === null ? 'VARCHAR' : typeOf.get(from) ?? 'VARCHAR', `${v.label}.${c.name}`)} AS ${ident(c.name)}`;
+        });
+        // The class its shape fixes: every subject has it, and no other `rdf:type`.
+        let subject = stored(`t.subject`);
+        if (v.class) {
+          const typed = columnOf(RDF_TYPE);
+          const classes = typed === null ? 'NULL' : member(typeOf.get(typed) ?? '') === null ? `[t.${ident(typed)}]` : `t.${ident(typed)}`;
+          subject = `CASE WHEN NOT coalesce(list_contains(${classes}, ${lit(v.class)}), false) THEN error('<' || t.subject || ${lit(`> does not conform: ${v.label} fixes the class <${v.class}>, and it has no such rdf:type`)}) WHEN len(list_filter(${classes}, lambda c: c <> ${lit(v.class)})) > 0 THEN error('<' || t.subject || ${lit(`> has an rdf:type other than <${v.class}>, the class ${v.label} fixes`)}) ELSE ${subject} END`;
+        }
+        await q(
+          `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT CAST(row_number() OVER (ORDER BY t.subject) - 1 AS BIGINT) AS ${ident(VERTEX_INDEX_COL)}, ` +
+            `t.subject AS ${ident(KEY)}, ${subject} AS subject${cells.length ? `, ${cells.join(', ')}` : ''} ` +
+            `FROM (SELECT t.*, t.subject AS ${ident(KEY)} FROM (${sql}) AS t) AS t`,
+        );
+      }
+      const rows = one(await q(`SELECT count(*) AS n FROM ${ident(table)}`));
+      counts[i] = rows;
+      const columns = [VERTEX_INDEX_COL, 'subject', ...v.columns.map((c) => c.name)].map(ident).join(', ');
+      for (let k = 0; k * chunkSize < rows; k++) {
+        await copy(
+          `SELECT ${columns} FROM ${ident(table)} WHERE ${ident(VERTEX_INDEX_COL)} >= ${k * chunkSize} AND ${ident(VERTEX_INDEX_COL)} < ${(k + 1) * chunkSize} ORDER BY ${ident(VERTEX_INDEX_COL)}`,
+          vertexChunk(info, group, k),
+        );
+      }
+      await putting(vertexCount(info), count(rows));
+    }
+
+    // Edges: each type as pairs of ids, ordered by source, a part per chunk of sources.
+    const edgesWritten: number[] = [];
+    for (const [j, e] of layout.edges.entries()) {
+      const info = edgeInfos.get(`${e.source}_${e.label}_${e.destination}`)!;
+      const adj = info.adj_lists[0]!;
+      const source = layout.vertices.findIndex((v) => v.label === e.source);
+      const destination = layout.vertices.findIndex((v) => v.label === e.destination);
+      const sources = `graphar_write_${run}_v${source}`;
+      const destinations = `graphar_write_${run}_v${destination}`;
+      const table = `graphar_write_${run}_e${j}`;
+      temporary.push(table);
+      const n = tables.schema.edges.findIndex((x) => x.source === e.source && x.destination === e.destination && x.iri === e.predicate);
+      const triple = `${e.source} ${e.predicate} ${e.destination}`;
+      const pairs =
+        n < 0
+          ? 'SELECT NULL::VARCHAR AS source, NULL::VARCHAR AS destination WHERE false'
+          : `SELECT DISTINCT source, destination FROM (${tables.edges[n]!.sql})`;
+      const vertex = ident(VERTEX_INDEX_COL);
+      // Each pair as two ids, its part, and its row in the part, ordered by source and destination.
+      const src = ident(SRC_INDEX_COL);
+      const dst = ident(DST_INDEX_COL);
+      await q(
+        `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT *, ` +
+          `CAST(${src} // ${info.src_chunk_size} AS BIGINT) AS part, ` +
+          `CAST(row_number() OVER (PARTITION BY ${src} // ${info.src_chunk_size} ORDER BY ${src}, ${dst}) - 1 AS BIGINT) AS r FROM (SELECT ` +
+          `CASE WHEN s.${vertex} IS NULL THEN error('<' || p.source || ${lit(`> is not a row of ${e.source}: the edge ${triple}`)}) ELSE s.${vertex} END AS ${src}, ` +
+          `CASE WHEN d.${vertex} IS NULL THEN error('<' || p.destination || ${lit(`> is not a row of ${e.destination}: the edge ${triple}`)}) ELSE d.${vertex} END AS ${dst} ` +
+          `FROM (${pairs}) AS p LEFT JOIN ${ident(sources)} AS s ON s.${ident(KEY)} = p.source LEFT JOIN ${ident(destinations)} AS d ON d.${ident(KEY)} = p.destination)`,
+      );
+      if (e.min > 0) {
+        await q(
+          `SELECT ${KEY_ERROR(triple, 'coalesce(c.n, 0)', e.min)} FROM ${ident(sources)} AS s LEFT JOIN ` +
+            `(SELECT ${src} AS id, count(*) AS n FROM ${ident(table)} GROUP BY 1) AS c ON c.id = s.${vertex} ` +
+            `WHERE coalesce(c.n, 0) < ${e.min}`,
+        );
+      }
+      edgesWritten[j] = one(await q(`SELECT count(*) AS n FROM ${ident(table)}`));
+      const vertices = counts[source]!;
+      const size = info.src_chunk_size;
+      for (let p = 0; p * size < vertices; p++) {
+        const first = p * size;
+        const last = Math.min(first + size, vertices);
+        const inPart = `${ident(table)} WHERE part = ${p}`;
+        const edges = one(await q(`SELECT count(*) AS n FROM ${inPart}`));
+        await putting(edgeCount(info, adj, p), count(edges));
+        await copy(
+          `SELECT o AS ${ident(OFFSET_COL)} FROM (SELECT CAST(0 AS BIGINT) AS o, -1 AS v UNION ALL ` +
+            `SELECT CAST(sum(coalesce(c.n, 0)) OVER (ORDER BY r.range) AS BIGINT), r.range FROM range(${first}, ${last}) AS r ` +
+            `LEFT JOIN (SELECT ${src} AS v, count(*) AS n FROM ${inPart} GROUP BY 1) AS c ON c.v = r.range) ORDER BY v`,
+          offsetChunk(info, adj, p),
+        );
+        for (let k = 0; k * info.chunk_size < edges; k++) {
+          await copy(
+            `SELECT ${src}, ${dst} FROM ${inPart} AND r >= ${k * info.chunk_size} AND r < ${(k + 1) * info.chunk_size} ORDER BY r`,
+            adjListChunk(info, adj, p, k),
+          );
+        }
+      }
+      await putting(edgeVertexCount(info, adj), count(vertices));
+    }
+
+    for (const [path, text] of layout.files) await putting(path, new TextEncoder().encode(text));
+    return {
+      vertices: layout.vertices.map((v, i) => [v.label, counts[i]!] as const),
+      edges: layout.edges.map((e, j) => [`${e.source}_${e.label}_${e.destination}`, edgesWritten[j]!] as const),
+    };
   } catch (cause) {
     signal?.throwIfAborted();
     throw cause;
+  } finally {
+    // A drop the write's own abort interrupts still answers nothing the caller can act on.
+    await Promise.all(temporary.map((t) => engine.query(`DROP TABLE IF EXISTS ${ident(t)}`, { signal: quiet }).catch(() => undefined)));
   }
 }

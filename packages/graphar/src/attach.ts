@@ -6,16 +6,23 @@
 import { GraphArError } from './error.js';
 import { DATA_TYPES, type DataType, type Graph, type Property as GraphProperty, type Stats, graphOf } from './graph.js';
 import {
-  type AdjacentList,
   type EdgeInfo,
   type GraphInfo,
   type Property,
   type PropertyGroup,
   type VertexInfo,
+  adjListChunk,
+  dir,
+  edgeCount,
   edgeName,
+  edgePropertyChunk,
+  edgeVertexCount,
+  offsetChunk,
   parseEdge,
   parseGraph,
   parseVertex,
+  vertexChunk,
+  vertexCount,
 } from './info.js';
 
 /**
@@ -73,18 +80,6 @@ export const lit = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 export const ident = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 const list = (values: readonly string[]): string => `[${values.map(lit).join(', ')}]`;
 
-/** Prefixes joined as C++'s `BuildPath` joins them: as written, a slash added where one is missing. */
-const dir = (...parts: readonly string[]): string => parts.map((p) => (p.endsWith('/') ? p : `${p}/`)).join('');
-
-// The paths, as `graph_info.cc` composes them (`graphar-parquet`'s `paths`, in Rust).
-const vertexChunk = (v: VertexInfo, g: PropertyGroup, k: number) => `${dir(v.prefix, g.prefix)}chunk${k}`;
-const vertexCount = (v: VertexInfo) => `${dir(v.prefix)}vertex_count`;
-const adjListChunk = (e: EdgeInfo, a: AdjacentList, p: number, k: number) => `${dir(e.prefix, a.prefix)}adj_list/part${p}/chunk${k}`;
-const edgePropertyChunk = (e: EdgeInfo, a: AdjacentList, g: PropertyGroup, p: number, k: number) =>
-  `${dir(e.prefix, a.prefix, g.prefix)}part${p}/chunk${k}`;
-const offsetChunk = (e: EdgeInfo, a: AdjacentList, p: number) => `${dir(e.prefix, a.prefix)}offset/chunk${p}`;
-const edgeCount = (e: EdgeInfo, a: AdjacentList, p: number) => `${dir(e.prefix, a.prefix)}edge_count${p}`;
-const edgeVertexCount = (e: EdgeInfo, a: AdjacentList) => `${dir(e.prefix, a.prefix)}vertex_count`;
 
 /** GraphAr's own data types, as DuckDB's. */
 const GRAPHAR_TYPES: Readonly<Record<string, string>> = {
