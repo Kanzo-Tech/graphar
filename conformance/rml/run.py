@@ -50,7 +50,7 @@ XSD = "http://www.w3.org/2001/XMLSchema#"
 INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
 FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
-XSD_DATE_TIME = URIRef(XSD + "dateTime")
+XSD_DATE_TIME = URIRef(XSD + "dateTimeStamp")
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 

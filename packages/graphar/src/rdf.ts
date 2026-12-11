@@ -120,8 +120,8 @@ const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 /** The datatypes graphar-rdf stores as `double` and `float`: a column of numbers, not of text. */
 const FLOATING = new Set(['http://www.w3.org/2001/XMLSchema#double', 'http://www.w3.org/2001/XMLSchema#float']);
 /** The datatype graphar-rdf stores as `timestamp`: an instant, in UTC milliseconds. */
-const XSD_DATE_TIME = 'http://www.w3.org/2001/XMLSchema#dateTime';
-/** An `xsd:dateTime` lexical form with a time zone, the only kind a `timestamp` holds. */
+const XSD_DATE_TIME_STAMP = 'http://www.w3.org/2001/XMLSchema#dateTimeStamp';
+/** An `xsd:dateTimeStamp` lexical form: a date-time with its time zone, which it requires. */
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const DCT_CONFORMS_TO = 'http://purl.org/dc/terms/conformsTo';
 const SH = 'http://www.w3.org/ns/shacl#';
@@ -517,9 +517,9 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
         // `1.8E0`; RDF 1.1 Concepts §3.3 makes them one literal), save the three values XML Schema
         // spells its own way, which DuckDB writes `inf`, `-inf` and `nan`.
         const column = `q.${o.reference}`;
-        // A date-time column is instants in UTC milliseconds: its text is XML Schema's canonical form,
+        // An `xsd:dateTimeStamp` column is instants in UTC milliseconds: its text is XML Schema's canonical form,
         // `2021-06-15T08:00:00.25Z`, which no engine cast writes.
-        const instant = datatype === XSD_DATE_TIME;
+        const instant = datatype === XSD_DATE_TIME_STAMP;
         const fraction = `millisecond(${column}) % 1000`;
         const value = floating
           ? `CASE WHEN isnan(${column}) THEN 'NaN' WHEN isinf(${column}) THEN CASE WHEN ${column} > 0 THEN 'INF' ELSE '-INF' END ELSE ${text(column)} END`
