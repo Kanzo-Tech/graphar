@@ -102,6 +102,9 @@ impl Rows {
                 datatype,
             } => match (self.get(attribute, row)?, datatype) {
                 (Some(t), None) => Some(Term::from(Literal::new_simple_literal(t))),
+                (Some(t), Some(dt)) if dt == XSD_G_YEAR => {
+                    Some(Term::from(Literal::new_typed_literal(g_year(t), iri(dt)?)))
+                }
                 (Some(t), Some(dt)) => Some(Term::from(Literal::new_typed_literal(t, iri(dt)?))),
                 (None, _) => None,
             },
@@ -365,6 +368,18 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
         }),
         other => return Err(Error::Invalid(format!("a column of {other}"))),
     })
+}
+
+const XSD_G_YEAR: &str = "http://www.w3.org/2001/XMLSchema#gYear";
+
+/// XML Schema 1.1's canonical form of a year (§3.3.11, `yearFrag`) from its number as Arrow shows
+/// it: four digits at least, zero-padded, and `-` before a year before 0. The column holds the
+/// number (the user-defined `year`), and only the mapping's datatype says it is one.
+fn g_year(shown: &str) -> String {
+    let (sign, digits) = shown
+        .strip_prefix('-')
+        .map_or(("", shown), |digits| ("-", digits));
+    format!("{sign}{digits:0>4}")
 }
 
 /// XML Schema 1.1's canonical form of a double (§3.3.5.2), written out from its definition rather

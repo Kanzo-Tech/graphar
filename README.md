@@ -31,6 +31,7 @@ shapes.ttl             the shape document, exactly as given (or shapes.shex, sha
 | a predicate pointing at a node of another shape | an edge type `<Shape>_<predicate>_<Shape>` |
 | several values | `cardinality: set` |
 | `rdf:langString` | the user-defined type `langString`, declared as `gar/v1 (langString)` |
+| `xsd:gYear` | the user-defined type `year`, an `int32`, declared as `gar/v1 (year)` |
 
 The writer accepts a graph that conforms to the closed reading of its shapes: every subject belongs
 to exactly one shape, and every triple fits that shape's properties, cardinalities included. A
@@ -122,7 +123,9 @@ user-defined data types", format.md, *Property Data Types*), and C++ parses the 
 one, and the same happens with `time`.
 
 These crates follow the specification. `langString` is `STRUCT<value, lang>` stored with
-`cardinality: set`, and the caller supplies its Arrow type, since GraphAr defines none.
+`cardinality: set`, and `year` is the year number as an `int32`; the caller supplies each one's
+Arrow type, since GraphAr defines none. `@kanzo-tech/graphar` states every property's GraphAr type
+as `Property.dataType`, so a reader knows a `year` is a year without reading the mapping.
 [`conformance/user_defined`](conformance/user_defined) is such a graph. `read_cpp.py` records that
 C++ refuses it, and that check starts failing the day C++ accepts it.
 

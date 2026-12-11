@@ -17,4 +17,4 @@ property_groups:
         data_type: langString
         is_primary: false
         is_nullable: true
-version: gar/v1 (langString)
+version: gar/v1 (langString,year)

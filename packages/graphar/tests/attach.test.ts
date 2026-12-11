@@ -275,7 +275,7 @@ describe('attach over user_defined: a list of a user-defined type', () => {
     const e = await engine();
     await using g = await attach(e, 'u', under(USER_DEFINED), { entry: user });
     expect(g.vertexTypes[0]!.properties.find((p) => p.name === 'labels')).toEqual({
-      name: 'labels', type: 'STRUCT("value" VARCHAR, lang VARCHAR)[]', primary: false, nullable: true, list: true,
+      name: 'labels', type: 'STRUCT("value" VARCHAR, lang VARCHAR)[]', dataType: 'langString', primary: false, nullable: true, list: true,
     });
     const types = await e.rows(`SELECT column_name, column_type FROM (DESCRIBE "u"."concept")`);
     expect(types).toEqual([

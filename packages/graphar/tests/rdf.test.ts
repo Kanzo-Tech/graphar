@@ -12,7 +12,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import { DataFactory, Parser } from 'n3';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { attach, GraphArError, type Resolve } from '../src/index.js';
+import { attach, GraphArError, isNumeric, isTemporal, type Property, type Resolve } from '../src/index.js';
 import { rdf, type Rdf, type TriplePattern } from '../src/rdf.js';
 import { engine, type TestEngine } from './engine.js';
 import { line, lines } from './nt.js';
@@ -83,6 +83,9 @@ describe.each([
       [{ object: literal('1.8E0', namedNode(`${XSD}double`)) }, (l) => l.endsWith(` "1.8E0"^^<${XSD}double>`)],
       // An instant is matched by its value: bob's `10:00:00.250+02:00` is `08:00:00.25Z`.
       [{ object: literal('2021-06-15T08:00:00.25Z', namedNode(`${XSD}dateTimeStamp`)) }, (l) => l.endsWith(` "2021-06-15T08:00:00.25Z"^^<${XSD}dateTimeStamp>`)],
+      // A year is matched by its value: dave's, stored as the number 999, is `0999`.
+      [{ object: literal('0999', namedNode(`${XSD}gYear`)) }, (l) => l.endsWith(` "0999"^^<${XSD}gYear>`)],
+      [{ object: literal('999', namedNode(`${XSD}gYear`)) }, () => false],
       [{ predicate: ex('nothing') }, () => false],
     ];
     for (const [pattern, keep] of patterns) {
@@ -111,6 +114,14 @@ describe.each([
     expect(p('name')).toEqual({ iri: 'http://xmlns.com/foaf/0.1/name', termType: 'Literal', datatype: `${XSD}string` });
     expect(p('name_2')).toEqual({ iri: 'https://schema.org/name', termType: 'Literal', datatype: `${XSD}string` });
     expect(p('age')).toEqual({ iri: 'https://example.org/age', termType: 'Literal', datatype: `${XSD}integer` });
+    expect(p('graduated')).toEqual({ iri: 'https://example.org/graduated', termType: 'Literal', datatype: `${XSD}gYear` });
+    // The column says it is a year in GraphAr's words, the user-defined `year`, stored as a number.
+    const graduated = person.properties.find((x) => x.name === 'graduated')!;
+    expect([graduated.dataType, graduated.type]).toEqual(['year', 'INTEGER']);
+    // Each family by its guard, the year a time, whatever the engine stores it as.
+    const by = (guard: (p: Property) => boolean) => person.properties.filter(guard).map((x) => x.name).sort();
+    expect(by(isTemporal)).toEqual(['born', 'graduated', 'joined']);
+    expect(by(isNumeric)).toEqual(['age', 'height']);
     expect(p('homepage')).toEqual({ iri: 'https://example.org/homepage', termType: 'IRI', datatype: undefined });
     // A set and a single tagged string each have their own triples map, matched by its name.
     expect(p('nick')).toEqual({

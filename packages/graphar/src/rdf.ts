@@ -121,6 +121,10 @@ const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 const FLOATING = new Set(['http://www.w3.org/2001/XMLSchema#double', 'http://www.w3.org/2001/XMLSchema#float']);
 /** The datatype graphar-rdf stores as `timestamp`: an instant, in UTC milliseconds. */
 const XSD_DATE_TIME_STAMP = 'http://www.w3.org/2001/XMLSchema#dateTimeStamp';
+/** The datatype graphar-rdf stores as the user-defined `year`, an `int32`: a year, signed. */
+const XSD_G_YEAR = 'http://www.w3.org/2001/XMLSchema#gYear';
+/** An `xsd:gYear` lexical form with no time zone: what graphar-rdf stores as a `year`. */
+const G_YEAR = /^-?(?:\d{4}|[1-9]\d{4,})$/;
 /** An `xsd:dateTimeStamp` lexical form: a date-time with its time zone, which it requires. */
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const DCT_CONFORMS_TO = 'http://purl.org/dc/terms/conformsTo';
@@ -521,11 +525,16 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
         // `2021-06-15T08:00:00.25Z`, which no engine cast writes.
         const instant = datatype === XSD_DATE_TIME_STAMP;
         const fraction = `millisecond(${column}) % 1000`;
+        // An `xsd:gYear` column is the year as its integer: its text is at least four digits, signed.
+        const year = datatype === XSD_G_YEAR;
+        const digits = `CAST(abs(${column}) AS VARCHAR)`;
         const value = floating
           ? `CASE WHEN isnan(${column}) THEN 'NaN' WHEN isinf(${column}) THEN CASE WHEN ${column} > 0 THEN 'INF' ELSE '-INF' END ELSE ${text(column)} END`
           : instant
             ? `strftime(${column}, '%Y-%m-%dT%H:%M:%S') || CASE WHEN ${fraction} = 0 THEN '' ELSE rtrim('.' || lpad(CAST(${fraction} AS VARCHAR), 3, '0'), '0') END || 'Z'`
-            : node(column, o.termType);
+            : year
+              ? `CASE WHEN ${column} < 0 THEN '-' ELSE '' END || CASE WHEN abs(${column}) < 1000 THEN lpad(${digits}, 4, '0') ELSE ${digits} END`
+              : node(column, o.termType);
         const tag = o.language === undefined ? NULL : text(`q.${o.language}`);
         const filters = [...where, `q.${o.reference} IS NOT NULL`, ...(o.language === undefined ? [] : [`q.${o.language} IS NOT NULL`])];
         if (object !== undefined) {
@@ -535,13 +544,15 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
             if (o.termType !== 'Literal' || object.datatype.value !== datatype) continue;
             if (o.language !== undefined) filters.push(`lower(${tag}) = ${lit(object.language.toLowerCase())}`);
           }
-          // A number or an instant is matched by its value, which every lexical form of it spells.
+          // A number, an instant or a year is matched by its value, which every lexical form of it spells.
           filters.push(
             floating
               ? `${column} = TRY_CAST(${lit(object.value)} AS DOUBLE)`
               : instant
                 ? DATE_TIME.test(object.value) ? `epoch_ms(${column}) = ${Date.parse(object.value)}` : 'false'
-                : `${value} = ${lit(object.value)}`,
+                : year
+                  ? G_YEAR.test(object.value) ? `${column} = ${Number(object.value)}` : 'false'
+                  : `${value} = ${lit(object.value)}`,
           );
         }
         selects.push(

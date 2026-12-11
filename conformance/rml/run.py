@@ -5,7 +5,7 @@
 Loads every vertex and edge table of the graph into DuckDB (and, with --pg, PostgreSQL), runs the
 graph's mapping.ttl (RML-Core) through Morph-KGC on each and through RMLMapper on PostgreSQL, and compares each output with the
 expected triples as RDF graphs (a simple literal as xsd:string, and an integer, boolean, double
-or float literal in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
+or float literal, and a year, in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
 
 The mapping is run **as written**, but for three defects of Morph-KGC 2.10 that no mapping can
 avoid, each a rewrite here (findings F6 to F8 of the run over fossil's programs, 2026-10-19):
@@ -16,7 +16,10 @@ RMLMapper needs only what every processor needs, a database for the abstract rml
 
 One defect of RMLMapper 8.1.0 is not rewritten but **explained**: a difference counts as one only
 if every missing triple has its extra twin and the pair is that defect. F5: a boolean read from
-PostgreSQL is written "t"/"f" where the natural mapping of SQL to RDF says "true"/"false". A processor whose
+PostgreSQL is written "t"/"f" where the natural mapping of SQL to RDF says "true"/"false". One of
+Morph-KGC 2.10 is explained the same way: F9, an integer column with a NULL is read through pandas
+as floats, and its values are written "2012.0" (a year's "999.0") where the column holds 2012 and
+999. A processor whose
 differences are all explained is reported `equal: false, explained: true`, and does not fail the
 run.
 
@@ -51,6 +54,7 @@ INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
 FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
 XSD_DATE_TIME = URIRef(XSD + "dateTimeStamp")
+XSD_G_YEAR = URIRef(XSD + "gYear")
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 
@@ -68,8 +72,18 @@ def canon(g):
             o = Literal(canonical_float(str(o)), datatype=o.datatype)
         elif isinstance(o, Literal) and o.datatype == XSD_DATE_TIME:
             o = Literal(canonical_instant(str(o)), datatype=o.datatype)
+        elif isinstance(o, Literal) and o.datatype == XSD_G_YEAR:
+            o = Literal(canonical_year(str(o)), datatype=o.datatype)
         out.add((s, p, o))
     return out
+
+
+def canonical_year(text):
+    """XML Schema 1.1's canonical form of a year (§3.3.11): four digits at least, `-` before a year
+    before 0. The column is the year's number (the user-defined `year`), which a processor writes
+    as the engine's text, `999` for `0999`."""
+    digits = text.lstrip("-")
+    return ("-" if text.startswith("-") else "") + digits.zfill(4)
 
 
 def canonical_float(text):
@@ -275,6 +289,10 @@ def defect(want, got):
     w, g = want[2], got[2]
     if w.datatype == g.datatype == XSD_BOOLEAN and (str(w), str(g)) in {("true", "t"), ("false", "f")}:
         return "F5"
+    if w.datatype == g.datatype and str(g).endswith(".0"):
+        whole = str(g)[:-2]
+        if (w.datatype == XSD_G_YEAR and canonical_year(whole) == str(w)) or (w.datatype in INTEGERS and whole == str(w)):
+            return "F9"
     return None
 
 

@@ -25,6 +25,10 @@ property_groups:
         data_type: date
         is_primary: false
         is_nullable: true
+      - name: graduated
+        data_type: year
+        is_primary: false
+        is_nullable: true
       - name: height
         data_type: double
         is_primary: false
@@ -59,4 +63,4 @@ property_groups:
         data_type: string
         is_primary: false
         is_nullable: true
-version: gar/v1 (langString)
+version: gar/v1 (langString,year)

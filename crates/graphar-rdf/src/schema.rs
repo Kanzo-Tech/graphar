@@ -14,6 +14,8 @@ use crate::{RDF_LANG_STRING, SUBJECT};
 
 /// The user-defined type of a language-tagged string: `gar/v1 (langString)`.
 pub(crate) const LANG_STRING: &str = "langString";
+/// The user-defined type of a year, `xsd:gYear`: `gar/v1 (year)`, an `int32`.
+pub(crate) const YEAR: &str = "year";
 
 /// The RDF reading of a GraphAr graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub enum Storage {
     Float,
     /// The user-defined `langString`.
     LangString,
+    /// The user-defined `year`: an `xsd:gYear` as its year number, an `int32`.
+    Year,
 }
 
 /// Why a schema is not one a graph can be written or read by.
@@ -239,6 +243,17 @@ impl Storage {
             Self::Double => DataType::Double,
             Self::Float => DataType::Float,
             Self::LangString => DataType::UserDefined(LANG_STRING.to_owned()),
+            Self::Year => DataType::UserDefined(YEAR.to_owned()),
+        }
+    }
+
+    /// The user-defined type it is, if it is one.
+    #[must_use]
+    pub fn user_defined(self) -> Option<&'static str> {
+        match self {
+            Self::LangString => Some(LANG_STRING),
+            Self::Year => Some(YEAR),
+            _ => None,
         }
     }
 }
@@ -255,7 +270,10 @@ pub fn lang_string_type() -> Arrow {
 /// The user-defined types a graph of this crate declares, with their Arrow types.
 #[must_use]
 pub fn user_types() -> UserTypes {
-    UserTypes::from([(LANG_STRING.to_owned(), lang_string_type())])
+    UserTypes::from([
+        (LANG_STRING.to_owned(), lang_string_type()),
+        (YEAR.to_owned(), Arrow::Int32),
+    ])
 }
 
 impl Schema {
@@ -338,18 +356,18 @@ impl Schema {
     /// property group, and adjacency lists ordered by source, every chunk `chunk_size` rows.
     #[must_use]
     pub fn graph_info(&self, name: &str, chunk_size: u64) -> GraphInfo {
-        let tagged = self
+        // The user-defined types the columns use, in the order `Storage` names them.
+        let mut used: Vec<&str> = self
             .vertices
             .iter()
             .flat_map(|v| &v.columns)
-            .any(|c| c.storage() == Storage::LangString);
+            .filter_map(|c| c.storage().user_defined())
+            .collect();
+        used.sort_by_key(|t| [LANG_STRING, YEAR].iter().position(|u| u == t));
+        used.dedup();
         let version = InfoVersion {
             version: 1,
-            user_define_types: if tagged {
-                vec![LANG_STRING.to_owned()]
-            } else {
-                Vec::new()
-            },
+            user_define_types: used.into_iter().map(str::to_owned).collect(),
         };
         let property = |name: &str, data_type, primary: bool, nullable: bool, set: bool| Property {
             name: name.to_owned(),
