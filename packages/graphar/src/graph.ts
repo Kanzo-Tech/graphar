@@ -103,7 +103,7 @@ export interface EdgeType {
  * holds: {@link isTemporal} answers a `Property<Temporal>`, which is what a part that draws a time
  * takes.
  */
-export interface Property<T extends DataType = DataType> {
+export interface Property<T extends DataType = DataType> extends Typed<T> {
   readonly name: string;
   /** The column's DuckDB type: `VARCHAR`, `BIGINT[]`. */
   readonly type: string;
@@ -148,16 +148,21 @@ export type Textual = (typeof TEXTUAL)[number];
 /** Every {@link DataType}. */
 export const DATA_TYPES: readonly DataType[] = [...NUMERIC, ...TEMPORAL, ...TEXTUAL, 'bool', 'unknown'];
 
+/** Anything that states a {@link DataType}: a {@link Property}, or a reader's own column of one. */
+export interface Typed<T extends DataType = DataType> {
+  readonly dataType: T;
+}
+
 const within =
   <T extends DataType>(family: readonly T[]) =>
-  <P extends Property>(p: P): p is P & Property<T> =>
+  <P extends Typed>(p: P): p is P & Typed<T> =>
     (family as readonly DataType[]).includes(p.dataType);
 
-/** Whether a property holds numbers. */
+/** Whether a property, or anything typed like one, holds numbers. */
 export const isNumeric = within(NUMERIC);
-/** Whether a property holds times. */
+/** Whether a property, or anything typed like one, holds times. */
 export const isTemporal = within(TEMPORAL);
-/** Whether a property holds texts. */
+/** Whether a property, or anything typed like one, holds texts. */
 export const isTextual = within(TEXTUAL);
 
 /**

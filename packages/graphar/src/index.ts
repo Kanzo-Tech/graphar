@@ -7,6 +7,7 @@ export type {
   Numeric,
   Temporal,
   Textual,
+  Typed,
   EdgePattern,
   EdgeType,
   Graph,
