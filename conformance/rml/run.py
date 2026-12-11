@@ -16,7 +16,10 @@ RMLMapper needs only what every processor needs, a database for the abstract rml
 
 One defect of RMLMapper 8.1.0 is not rewritten but **explained**: a difference counts as one only
 if every missing triple has its extra twin and the pair is that defect. F5: a boolean read from
-PostgreSQL is written "t"/"f" where the natural mapping of SQL to RDF says "true"/"false". A processor whose
+PostgreSQL is written "t"/"f" where the natural mapping of SQL to RDF says "true"/"false". One of
+Morph-KGC 2.10 is explained the same way: F9, an integer column with a NULL is read through pandas
+as floats, and its values are written "2012.0" (a year's "999.0") where the column holds 2012 and
+999. A processor whose
 differences are all explained is reported `equal: false, explained: true`, and does not fail the
 run.
 
@@ -286,6 +289,10 @@ def defect(want, got):
     w, g = want[2], got[2]
     if w.datatype == g.datatype == XSD_BOOLEAN and (str(w), str(g)) in {("true", "t"), ("false", "f")}:
         return "F5"
+    if w.datatype == g.datatype and str(g).endswith(".0"):
+        whole = str(g)[:-2]
+        if (w.datatype == XSD_G_YEAR and canonical_year(whole) == str(w)) or (w.datatype in INTEGERS and whole == str(w)):
+            return "F9"
     return None
 
 
