@@ -8,7 +8,7 @@ property graph, and every RML-Core processor reads it back as the RDF graph it w
 
 This is the resource of *Leveraging Parquet for Representing RDF Data* (ESWC 2027, Resource track).
 It contains Rust crates for GraphAr's information and data files, the RDF writer, and a TypeScript
-package that reads a graph through any DuckDB. Every crate builds for `wasm32-unknown-unknown`, so
+package that reads a graph through any DuckDB and writes one from typed tables in it. Every crate builds for `wasm32-unknown-unknown`, so
 the whole pipeline runs in a browser.
 
 ## The format
@@ -51,7 +51,7 @@ lexical form of literals (`"031"^^xsd:integer` reads as `"31"`).
 | [`graphar-info`](crates/graphar-info) | GraphAr's information files (`GraphInfo`, `VertexInfo`, `EdgeInfo`): load, validate, dump YAML. No IO |
 | [`graphar-parquet`](crates/graphar-parquet) | GraphAr's data files in Parquet, written and read through any [`object_store`](https://docs.rs/object_store). Each chunk is one row group whose `Statistics` carry its distinct count |
 | [`graphar-rdf`](crates/graphar-rdf) | The writer: RDF plus shapes (read by [rudof](https://github.com/rudof-project/rudof)) as GraphAr plus `mapping.ttl` (written by [`rml`](https://github.com/Kanzo-Tech/rml)). It streams, holding O(subjects + types × chunk size) when edges point at subjects already written |
-| [`@kanzo-tech/graphar`](packages/graphar) (npm) | The reader, on the host's DuckDB, and the writer built for wasm32 |
+| [`@kanzo-tech/graphar`](packages/graphar) (npm) | The reader and the writer, both on the host's DuckDB: the writer `COPY`s typed tables to Parquet chunks, and loads WASM only for the information files and `mapping.ttl` |
 
 ## API
 
@@ -73,8 +73,10 @@ graph.match([{ as: 'p', type: 'Person' }, { edge: 'knows' }, { as: 'q', type: 'P
 const view = await rdf(graph);
 view.match({ predicate: namedNode('https://example.org/knows') }).sql;   // a triple pattern as SQL
 
-// Write an RDF graph as GraphAr, each file through the host's put. The only entry that loads WASM.
-await write(put, { rdf: { shapes, subjects } });
+// Write typed tables as GraphAr: a query per vertex type (subject plus a typed column per property,
+// a list where it is a set) and per edge type (source, destination). The host's DuckDB COPYs every
+// chunk to Parquet; the information files and mapping.ttl come from the shapes, built for wasm32.
+await write(engine, put, { shapes, tables });
 ```
 
 In Rust, `graphar_rdf::write(store, root, &shapes, subjects, &options)` writes to any

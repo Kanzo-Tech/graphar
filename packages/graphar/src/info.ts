@@ -87,6 +87,20 @@ export interface Property {
 export const edgeName = (e: Pick<EdgeInfo, 'src_type' | 'edge_type' | 'dst_type'>): string =>
   `${e.src_type}_${e.edge_type}_${e.dst_type}`;
 
+/** Prefixes joined as C++'s `BuildPath` joins them: as written, a slash added where one is missing. */
+export const dir = (...parts: readonly string[]): string => parts.map((p) => (p.endsWith('/') ? p : `${p}/`)).join('');
+
+// The paths, as `graph_info.cc` composes them (`graphar-parquet`'s `paths`, in Rust): what `attach`
+// reads and `/write` puts.
+export const vertexChunk = (v: VertexInfo, g: PropertyGroup, k: number) => `${dir(v.prefix, g.prefix)}chunk${k}`;
+export const vertexCount = (v: VertexInfo) => `${dir(v.prefix)}vertex_count`;
+export const adjListChunk = (e: EdgeInfo, a: AdjacentList, p: number, k: number) => `${dir(e.prefix, a.prefix)}adj_list/part${p}/chunk${k}`;
+export const edgePropertyChunk = (e: EdgeInfo, a: AdjacentList, g: PropertyGroup, p: number, k: number) =>
+  `${dir(e.prefix, a.prefix, g.prefix)}part${p}/chunk${k}`;
+export const offsetChunk = (e: EdgeInfo, a: AdjacentList, p: number) => `${dir(e.prefix, a.prefix)}offset/chunk${p}`;
+export const edgeCount = (e: EdgeInfo, a: AdjacentList, p: number) => `${dir(e.prefix, a.prefix)}edge_count${p}`;
+export const edgeVertexCount = (e: EdgeInfo, a: AdjacentList) => `${dir(e.prefix, a.prefix)}vertex_count`;
+
 type Doc = Record<string, unknown>;
 
 /** A document's keys, every one of them GraphAr's, read as `T` by `read`. */
