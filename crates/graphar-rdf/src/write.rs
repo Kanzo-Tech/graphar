@@ -710,7 +710,7 @@ fn arrow_type(storage: Storage) -> Arrow {
     match storage {
         Storage::String => Arrow::Utf8,
         Storage::Int64 => Arrow::Int64,
-        Storage::Int32 => Arrow::Int32,
+        Storage::Int32 | Storage::Year => Arrow::Int32,
         Storage::Bool => Arrow::Boolean,
         Storage::Date => Arrow::Date32,
         // Without a zone, as C++ writes a `timestamp`: the instant is UTC's, the column's milliseconds.
@@ -738,7 +738,7 @@ fn builder(storage: Storage) -> Builder {
     match storage {
         Storage::String => Builder::String(StringBuilder::new()),
         Storage::Int64 => Builder::Int64(Int64Builder::new()),
-        Storage::Int32 => Builder::Int32(Int32Builder::new()),
+        Storage::Int32 | Storage::Year => Builder::Int32(Int32Builder::new()),
         Storage::Bool => Builder::Bool(BooleanBuilder::new()),
         Storage::Date => Builder::Date(Date32Builder::new()),
         Storage::Timestamp => Builder::Timestamp(TimestampMillisecondBuilder::new()),
@@ -808,7 +808,7 @@ impl Builder {
             (Self::String(b), _) => b.append_null(),
             (Self::Int64(b), Some(Value::Int64(i))) => b.append_value(*i),
             (Self::Int64(b), _) => b.append_null(),
-            (Self::Int32(b), Some(Value::Int32(i))) => b.append_value(*i),
+            (Self::Int32(b), Some(Value::Int32(i) | Value::Year(i))) => b.append_value(*i),
             (Self::Int32(b), _) => b.append_null(),
             (Self::Bool(b), Some(Value::Bool(v))) => b.append_value(*v),
             (Self::Bool(b), _) => b.append_null(),

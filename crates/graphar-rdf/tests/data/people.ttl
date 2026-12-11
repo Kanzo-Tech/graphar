@@ -6,7 +6,7 @@
 ex:alice a ex:Person ;
   foaf:name "Alice" ; schema:name "Alice Liddell" ;
   ex:age 30 ; ex:height 1.68E0 ; ex:born "1990-05-01"^^xsd:date ; ex:active true ;
-  ex:joined "2020-03-01T09:30:00Z"^^xsd:dateTimeStamp ;
+  ex:joined "2020-03-01T09:30:00Z"^^xsd:dateTimeStamp ; ex:graduated "2012"^^xsd:gYear ;
   ex:seen "2024-01-31T18:45:00"^^xsd:dateTime ;
   ex:nick "Al"@en, "Ali"@es ; ex:motto "Curiouser"@en ;
   ex:homepage <https://alice.example> ;
@@ -30,7 +30,7 @@ ex:carol a ex:Person ;
   ex:worksFor ex:acme .
 
 ex:dave a ex:Person ;
-  ex:age 41 .
+  ex:age 41 ; ex:graduated "0999"^^xsd:gYear .
 
 ex:acme a ex:Organization ;
   schema:name "ACME"@en ;

@@ -11,4 +11,4 @@ adj_lists:
     aligned_by: src
     prefix: ordered_by_source/
     file_type: parquet
-version: gar/v1 (langString)
+version: gar/v1 (langString,year)

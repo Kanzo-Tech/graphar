@@ -33,6 +33,8 @@
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#date" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/joined", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#dateTimeStamp" } },
+            { "type": "TripleConstraint", "predicate": "https://example.org/graduated", "min": 0,
+              "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#gYear" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/seen", "min": 0,
               "valueExpr": { "type": "NodeConstraint", "datatype": "http://www.w3.org/2001/XMLSchema#dateTime" } },
             { "type": "TripleConstraint", "predicate": "https://example.org/active", "min": 0,

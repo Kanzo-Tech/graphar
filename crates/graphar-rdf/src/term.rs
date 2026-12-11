@@ -31,6 +31,13 @@ pub(crate) fn node(term: &Term) -> Option<String> {
 /// Concepts §3.3 makes the same literal. Everything else is kept as text with its datatype in the
 /// mapping: GraphAr has no decimal, and an `xsd:dateTime` need not name an instant.
 ///
+/// **A year is GraphAr's user-defined `year`.** GraphAr has no year, and a year kept as text is one no
+/// reader can put on a time axis without the mapping to say what it is: every reader of the graph
+/// reads its column types, and only this crate's reads its mapping. So an `xsd:gYear` is declared
+/// through the format's own extension point (`gar/v1 (year)`, format.md *Property Data Types*), its
+/// year number an `int32`, as `langString` is declared over a struct. A year with a time zone is
+/// refused, as a date with one is.
+///
 /// **An instant is `xsd:dateTimeStamp`.** XML Schema 1.1 Part 2 §3.4.28 derives it from
 /// `xsd:dateTime` by requiring the time zone, so each of its values is a point in time, which is
 /// what a `timestamp` holds; an `xsd:dateTime` may have no zone, a wall-clock reading no column
@@ -56,6 +63,7 @@ pub(crate) fn storage_of(datatype: &str) -> Storage {
         Some("boolean") => Storage::Bool,
         Some("date") => Storage::Date,
         Some("dateTimeStamp") => Storage::Timestamp,
+        Some("gYear") => Storage::Year,
         Some("double") => Storage::Double,
         Some("float") => Storage::Float,
         _ => Storage::String,
@@ -73,6 +81,8 @@ pub(crate) enum Value {
     Date(i32),
     /// Milliseconds since 1970-01-01T00:00:00Z.
     Timestamp(i64),
+    /// A year number: XML Schema 1.1's, where 0 is 1 BCE.
+    Year(i32),
     Double(f64),
     Float(f32),
 }
@@ -96,6 +106,7 @@ pub(crate) fn parse(storage: Storage, lexical: &str) -> Option<Value> {
         },
         Storage::Date => Value::Date(date(lexical)?),
         Storage::Timestamp => Value::Timestamp(date_time(lexical)?),
+        Storage::Year => Value::Year(year(lexical)?),
         Storage::Double => Value::Double(floating(lexical)?),
         Storage::Float => Value::Float(floating(lexical)?),
     })
@@ -110,6 +121,7 @@ pub(crate) fn lexical_of(value: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Date(days) => civil(*days),
         Value::Timestamp(ms) => instant(*ms),
+        Value::Year(y) => year_text(*y),
         Value::Double(v) => canonical_float(*v, format!("{v:E}")),
         Value::Float(v) => canonical_float(f64::from(*v), format!("{v:E}")),
     }
@@ -208,6 +220,26 @@ fn date(text: &str) -> Option<i32> {
 /// `YYYY-MM-DDThh:mm:ss(.s+)?(Z|(+|-)hh:mm)` in years 0001 to 9999, as milliseconds since the epoch:
 /// `24:00:00` is the first instant of the next day, an offset is at most `14:00`, and a fraction's
 /// digits past the third must be zeros.
+/// An `xsd:gYear` with no time zone: XML Schema 1.1 Part 2 §3.3.11.1's `yearFrag`, `-?` then four
+/// digits or more, none leading but where four need it (`0050`, not `050` or `00050`). A year with a
+/// time zone is a value no column here holds, as a date with one is, and a year past `int32` is too.
+fn year(text: &str) -> Option<i32> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let well_formed = digits.len() >= 4
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits.len() == 4 || !digits.starts_with('0'));
+    if !well_formed {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A year's canonical lexical form: four digits at least, and a `-` before a year before 0.
+fn year_text(y: i32) -> String {
+    let sign = if y < 0 { "-" } else { "" };
+    format!("{sign}{:04}", y.unsigned_abs())
+}
+
 fn date_time(text: &str) -> Option<i64> {
     let (day, rest) = text.split_once('T')?;
     let days = i64::from(date(day)?);
@@ -369,6 +401,29 @@ mod tests {
                 Some(Value::Double(v)),
                 "{back}"
             );
+        }
+    }
+
+    #[test]
+    fn a_year_is_the_user_defined_year_and_reads_back_canonical() {
+        assert_eq!(storage_of(&format!("{XSD}gYear")), Storage::Year);
+        assert_eq!(Storage::Year.user_defined(), Some("year"));
+        for (form, value, canonical) in [
+            ("1901", 1901, "1901"),
+            ("0033", 33, "0033"),
+            ("-0044", -44, "-0044"),
+            ("12345", 12345, "12345"),
+        ] {
+            assert_eq!(
+                parse(Storage::Year, form),
+                Some(Value::Year(value)),
+                "{form}"
+            );
+            assert_eq!(lexical_of(&Value::Year(value)), canonical);
+        }
+        // A time zone, too few digits, a leading zero past four, a sign `+`: no year here.
+        for form in ["1901Z", "1901+01:00", "901", "01901", "+1901", ""] {
+            assert_eq!(parse(Storage::Year, form), None, "{form}");
         }
     }
 

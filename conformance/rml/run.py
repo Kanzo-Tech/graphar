@@ -5,7 +5,7 @@
 Loads every vertex and edge table of the graph into DuckDB (and, with --pg, PostgreSQL), runs the
 graph's mapping.ttl (RML-Core) through Morph-KGC on each and through RMLMapper on PostgreSQL, and compares each output with the
 expected triples as RDF graphs (a simple literal as xsd:string, and an integer, boolean, double
-or float literal in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
+or float literal, and a year, in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
 
 The mapping is run **as written**, but for three defects of Morph-KGC 2.10 that no mapping can
 avoid, each a rewrite here (findings F6 to F8 of the run over fossil's programs, 2026-10-19):
@@ -51,6 +51,7 @@ INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
 FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
 XSD_DATE_TIME = URIRef(XSD + "dateTimeStamp")
+XSD_G_YEAR = URIRef(XSD + "gYear")
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 
@@ -68,8 +69,18 @@ def canon(g):
             o = Literal(canonical_float(str(o)), datatype=o.datatype)
         elif isinstance(o, Literal) and o.datatype == XSD_DATE_TIME:
             o = Literal(canonical_instant(str(o)), datatype=o.datatype)
+        elif isinstance(o, Literal) and o.datatype == XSD_G_YEAR:
+            o = Literal(canonical_year(str(o)), datatype=o.datatype)
         out.add((s, p, o))
     return out
+
+
+def canonical_year(text):
+    """XML Schema 1.1's canonical form of a year (§3.3.11): four digits at least, `-` before a year
+    before 0. The column is the year's number (the user-defined `year`), which a processor writes
+    as the engine's text, `999` for `0999`."""
+    digits = text.lstrip("-")
+    return ("-" if text.startswith("-") else "") + digits.zfill(4)
 
 
 def canonical_float(text):

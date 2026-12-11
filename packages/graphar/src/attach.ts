@@ -4,7 +4,7 @@
  */
 
 import { GraphArError } from './error.js';
-import { type Graph, type Property as GraphProperty, type Stats, graphOf } from './graph.js';
+import { DATA_TYPES, type DataType, type Graph, type Property as GraphProperty, type Stats, graphOf } from './graph.js';
 import {
   type AdjacentList,
   type EdgeInfo,
@@ -91,6 +91,12 @@ const GRAPHAR_TYPES: Readonly<Record<string, string>> = {
   bool: 'BOOLEAN', int32: 'INTEGER', int64: 'BIGINT', float: 'FLOAT', double: 'DOUBLE', string: 'VARCHAR',
   date: 'DATE', timestamp: 'TIMESTAMP', time: 'TIME',
 };
+
+/** A property's {@link DataType}: a list's is its members', and a type this library does not define is `unknown`. */
+function dataTypeOf(dataType: string): DataType {
+  const member = /^list<(.+)>$/.exec(dataType)?.[1] ?? dataType;
+  return (DATA_TYPES as readonly string[]).includes(member) ? (member as DataType) : 'unknown';
+}
 
 /** GraphAr's type as DuckDB's, for a relation with no file to read its type from. */
 function duckType(dataType: string, at: string, userTypes: Readonly<Record<string, string>>): string {
@@ -526,6 +532,7 @@ export async function attach(
       return {
         name: p.name,
         type: typeOf.get(`${relation}\0${p.name}`) ?? propertyType(p, `\`${relation}\``, userTypes),
+        dataType: dataTypeOf(p.data_type),
         primary: p.is_primary,
         nullable: p.is_nullable,
         list: p.cardinality !== 'single',
