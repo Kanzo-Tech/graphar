@@ -259,29 +259,39 @@ fn distinct(mut triples: Vec<Triple>) -> Vec<Triple> {
     triples
 }
 
-/// An edge's destination: its row, or the triple naming a subject not yet seen.
-enum Target {
-    Row(u64),
-    Ahead(Triple),
-}
-
 /// The edges of one edge type from one chunk of sources: one part of its adjacency list.
 #[derive(Default)]
 struct Part {
     /// The end of the sources' chunk, once it is written; `None` while it is open.
     end: Option<u64>,
     /// Each edge's source and destination rows.
-    pairs: Vec<(u64, Target)>,
-    /// How many of `pairs` are [`Target::Ahead`].
+    pairs: Vec<(u64, u64)>,
+    /// How many edges from the chunk wait for a destination that may make them of this type.
     ahead: usize,
 }
 
-/// A forward reference: slot `slot` of part `part` of edge type `edge`, the `arrival`-th edge.
+/// A forward reference: an edge from row `row`, in chunk `part`, whose destination had not
+/// arrived, the `arrival`-th such edge. It is of one of `candidates`, the edge types of its
+/// predicate from its source's type, one per destination type: the type its destination arrives
+/// as says which, and until then every candidate's part waits for it.
 struct Waiting {
     arrival: u64,
-    edge: usize,
+    triple: Triple,
+    candidates: Vec<usize>,
     part: u64,
-    slot: usize,
+    row: u64,
+    /// The source's check of its edge types' minimums, in [`Sink::checks`], when this edge is
+    /// one it waits for: an edge of several candidates counts only once its type is known.
+    check: Option<u64>,
+}
+
+/// A subject's check of its edge types' minimums, held until its last edge of several
+/// candidates has a destination.
+struct Check {
+    subject: String,
+    v: usize,
+    out: Vec<u32>,
+    waiting: usize,
 }
 
 /// A vertex type's open chunk.
@@ -315,6 +325,9 @@ struct Sink<'a> {
     /// The forward references, by the IRI they wait for.
     waiting: HashMap<String, Vec<Waiting>>,
     arrivals: u64,
+    /// The checks held for forward references, by number.
+    checks: HashMap<u64, Check>,
+    next_check: u64,
     triples: u64,
 }
 
@@ -359,6 +372,8 @@ impl<'a> Sink<'a> {
             destination: schema.edges.iter().map(|e| index(&e.destination)).collect(),
             waiting: HashMap::new(),
             arrivals: 0,
+            checks: HashMap::new(),
+            next_check: 0,
             triples: 0,
         }
     }
@@ -372,25 +387,38 @@ impl<'a> Sink<'a> {
         let chunk = row / self.chunk_size;
         self.places.insert(subject.clone(), (v, row));
 
-        // The edges that named it before it arrived.
+        // The edges that named it before it arrived: its type says which edge type each is.
         for w in self.waiting.remove(&subject).unwrap_or_default() {
-            let part = self.parts[w.edge].get_mut(&w.part).expect("a waiting part");
-            if self.destination[w.edge] != v {
-                let Target::Ahead(t) = &part.pairs[w.slot].1 else {
-                    unreachable!("a waiting edge")
-                };
-                return Err(not_a_row(t, &schema.edges[w.edge].destination));
+            let Some(&e) = w.candidates.iter().find(|&&e| self.destination[e] == v) else {
+                return Err(not_a_row(&w.triple, &self.destinations(&w.candidates)));
+            };
+            self.parts[e]
+                .get_mut(&w.part)
+                .expect("a waiting part")
+                .pairs
+                .push((w.row, row));
+            for &c in &w.candidates {
+                let part = self.parts[c].get_mut(&w.part).expect("a waiting part");
+                part.ahead -= 1;
+                if part.ahead == 0 && part.end.is_some() {
+                    self.flush(c, w.part).await?;
+                }
             }
-            part.pairs[w.slot].1 = Target::Row(row);
-            part.ahead -= 1;
-            if part.ahead == 0 && part.end.is_some() {
-                self.flush(w.edge, w.part).await?;
+            if let Some(id) = w.check {
+                let check = self.checks.get_mut(&id).expect("a held check");
+                check.out[e] += 1;
+                check.waiting -= 1;
+                if check.waiting == 0 {
+                    let check = self.checks.remove(&id).expect("a held check");
+                    self.minimums(&check.subject, check.v, &check.out)?;
+                }
             }
         }
 
         let mut cells: Vec<Vec<Value>> = vec![Vec::new(); vertex.columns.len()];
         let mut classed = false;
         let mut out = vec![0u32; schema.edges.len()];
+        let mut held = 0;
         for t in &ts {
             let p = t.predicate.as_str();
             if p == RDF_TYPE
@@ -402,14 +430,19 @@ impl<'a> Sink<'a> {
                 classed = true;
                 continue;
             }
-            if let Some(c) = vertex.columns.iter().position(|c| c.predicate == p) {
+            // A column of the predicate that holds the object: at most one does
+            // (`Schema::check`).
+            let mut columns = vertex
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.predicate == p)
+                .peekable();
+            let is_column = columns.peek().is_some();
+            if let Some((c, value)) =
+                columns.find_map(|(c, column)| value(column, &t.object).map(|value| (c, value)))
+            {
                 let column = &vertex.columns[c];
-                let value = value(column, &t.object).ok_or_else(|| {
-                    unplaced(
-                        t,
-                        &format!("not a value of {}.{}", vertex.label, column.name),
-                    )
-                })?;
                 let cell = &mut cells[c];
                 if !cell.contains(&value) {
                     if column.cardinality == Cardinality::Single && !cell.is_empty() {
@@ -422,37 +455,71 @@ impl<'a> Sink<'a> {
                 }
                 continue;
             }
-            let edge = schema
-                .edges
-                .iter()
-                .position(|e| e.source == vertex.label && e.predicate == p)
-                .ok_or_else(|| {
-                    unplaced(t, &format!("{} has no column or edge of it", vertex.label))
-                })?;
-            let destination = &schema.edges[edge].destination;
-            let Some(o) = node(&t.object) else {
-                return Err(not_a_row(t, destination));
-            };
-            let target = match self.places.get(&o) {
-                Some(&(d, r)) if d == self.destination[edge] => Target::Row(r),
-                Some(_) => return Err(not_a_row(t, destination)),
-                None => Target::Ahead(t.clone()),
-            };
-            let part = self.parts[edge].entry(chunk).or_default();
-            if let Target::Ahead(_) = target {
-                self.waiting.entry(o).or_default().push(Waiting {
-                    arrival: self.arrivals,
-                    edge,
-                    part: chunk,
-                    slot: part.pairs.len(),
-                });
-                self.arrivals += 1;
-                part.ahead += 1;
+            // Otherwise an edge of an edge type of the predicate from this type: one per
+            // destination type, and the object's type says which.
+            let candidates: Vec<usize> = (0..schema.edges.len())
+                .filter(|&e| self.source[e] == v && schema.edges[e].predicate == p)
+                .collect();
+            if candidates.is_empty() {
+                let reason = if is_column {
+                    let names: Vec<String> = vertex
+                        .columns
+                        .iter()
+                        .filter(|c| c.predicate == p)
+                        .map(|c| format!("{}.{}", vertex.label, c.name))
+                        .collect();
+                    format!("not a value of {}", names.join(" or "))
+                } else {
+                    format!("{} has no column or edge of it", vertex.label)
+                };
+                return Err(unplaced(t, &reason));
             }
-            part.pairs.push((row, target));
-            out[edge] += 1;
+            let Some(o) = node(&t.object) else {
+                return Err(not_a_row(t, &self.destinations(&candidates)));
+            };
+            if let Some(&(d, r)) = self.places.get(&o) {
+                let Some(&e) = candidates.iter().find(|&&e| self.destination[e] == d) else {
+                    return Err(not_a_row(t, &self.destinations(&candidates)));
+                };
+                self.parts[e].entry(chunk).or_default().pairs.push((row, r));
+                out[e] += 1;
+                continue;
+            }
+            for &c in &candidates {
+                self.parts[c].entry(chunk).or_default().ahead += 1;
+            }
+            let check = if let [e] = candidates[..] {
+                out[e] += 1;
+                None
+            } else {
+                held += 1;
+                Some(self.next_check)
+            };
+            self.waiting.entry(o).or_default().push(Waiting {
+                arrival: self.arrivals,
+                triple: t.clone(),
+                candidates,
+                part: chunk,
+                row,
+                check,
+            });
+            self.arrivals += 1;
         }
-        self.required(&subject, v, classed, &cells, &out)?;
+        self.required(&subject, v, classed, &cells)?;
+        if held == 0 {
+            self.minimums(&subject, v, &out)?;
+        } else {
+            self.checks.insert(
+                self.next_check,
+                Check {
+                    subject: subject.clone(),
+                    v,
+                    out,
+                    waiting: held,
+                },
+            );
+            self.next_check += 1;
+        }
         self.triples += ts.len() as u64;
 
         let open = &mut self.open[v];
@@ -469,15 +536,13 @@ impl<'a> Sink<'a> {
     }
 
     /// Refuses `subject`, a row of type `v`, if it has fewer values than its shape requires: the
-    /// class the shape fixes, the minimum of a column (its `cells`) or of an edge type from it
-    /// (`out`, its edges of each).
+    /// class the shape fixes, or the minimum of a column (its `cells`).
     fn required(
         &self,
         subject: &str,
         v: usize,
         classed: bool,
         cells: &[Vec<Value>],
-        out: &[u32],
     ) -> Result<(), Error> {
         let vertex = &self.schema.vertices[v];
         let missing = |predicate: &str, reason: String| Error::Missing {
@@ -496,9 +561,6 @@ impl<'a> Sink<'a> {
                 ),
             ));
         }
-        let fewer = |what: String, has: usize, min: u32| {
-            format!("{what} has {has} values, and its shape requires at least {min}")
-        };
         for (column, cell) in vertex.columns.iter().zip(cells) {
             if cell.len() < column.min as usize {
                 return Err(missing(
@@ -511,15 +573,31 @@ impl<'a> Sink<'a> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Refuses `subject`, a row of type `v`, if it has fewer edges of an edge type from it than
+    /// its shape requires (`out`, its edges of each).
+    fn minimums(&self, subject: &str, v: usize, out: &[u32]) -> Result<(), Error> {
         for (e, edge) in self.schema.edges.iter().enumerate() {
             if self.source[e] == v && out[e] < edge.min {
-                return Err(missing(
-                    &edge.predicate,
-                    fewer(edge.triple(), out[e] as usize, edge.min),
-                ));
+                return Err(Error::Missing {
+                    subject: subject.to_owned(),
+                    predicate: edge.predicate.clone(),
+                    reason: fewer(edge.triple(), out[e] as usize, edge.min),
+                });
             }
         }
         Ok(())
+    }
+
+    /// The destination types of the edge types `edges`, as an error names them.
+    fn destinations(&self, edges: &[usize]) -> String {
+        let names: Vec<&str> = edges
+            .iter()
+            .map(|&e| self.schema.edges[e].destination.as_str())
+            .collect();
+        names.join(" or ")
     }
 
     /// Writes the open chunk of type `v`, and the part of every edge type from it whose
@@ -567,10 +645,7 @@ impl<'a> Sink<'a> {
         let mut pairs: Vec<(i64, i64)> = part
             .pairs
             .into_iter()
-            .map(|(src, dst)| match dst {
-                Target::Row(dst) => (src as i64, dst as i64),
-                Target::Ahead(_) => unreachable!("every destination known"),
-            })
+            .map(|(src, dst)| (src as i64, dst as i64))
             .collect();
         pairs.sort_unstable();
         let src: ArrayRef = Arc::new(Int64Array::from_iter_values(pairs.iter().map(|p| p.0)));
@@ -597,10 +672,7 @@ impl<'a> Sink<'a> {
     async fn finish(mut self) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>, u64), Error> {
         let schema = self.schema;
         if let Some(w) = self.waiting.values().flatten().min_by_key(|w| w.arrival) {
-            let Target::Ahead(t) = &self.parts[w.edge][&w.part].pairs[w.slot].1 else {
-                unreachable!("a waiting edge")
-            };
-            return Err(not_a_row(t, &schema.edges[w.edge].destination));
+            return Err(not_a_row(&w.triple, &self.destinations(&w.candidates)));
         }
         for v in 0..schema.vertices.len() {
             if !self.open[v].count.is_multiple_of(self.chunk_size) {
@@ -628,6 +700,10 @@ impl<'a> Sink<'a> {
         }
         Ok((vertices, edges, self.triples))
     }
+}
+
+fn fewer(what: String, has: usize, min: u32) -> String {
+    format!("{what} has {has} values, and its shape requires at least {min}")
 }
 
 fn not_a_row(t: &Triple, destination: &str) -> Error {

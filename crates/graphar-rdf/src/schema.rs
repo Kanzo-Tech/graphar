@@ -75,6 +75,34 @@ pub enum Object {
     Literal(String),
 }
 
+/// What tells the objects of one predicate apart, for [`Schema::check`]: a literal's datatype,
+/// a tag, or the kind of node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectKind<'a> {
+    /// An IRI.
+    Iri,
+    /// A blank node.
+    BlankNode,
+    /// A language-tagged string.
+    LangString,
+    /// A literal of this datatype.
+    Literal(&'a str),
+}
+
+impl Object {
+    /// What its objects are, as [`ObjectKind`].
+    #[must_use]
+    pub fn kind(&self) -> ObjectKind<'_> {
+        match self {
+            Self::Iri => ObjectKind::Iri,
+            Self::BlankNode => ObjectKind::BlankNode,
+            Self::LangString => ObjectKind::LangString,
+            Self::Literal(dt) if dt == RDF_LANG_STRING => ObjectKind::LangString,
+            Self::Literal(dt) => ObjectKind::Literal(dt),
+        }
+    }
+}
+
 /// How many objects of a column one subject has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cardinality {
@@ -277,9 +305,18 @@ pub fn user_types() -> UserTypes {
 }
 
 impl Schema {
-    /// Whether the schema can be read unambiguously (A2): two columns of a type do not share a
-    /// predicate, and no edge type's predicate is a column
-    /// predicate of its source. Names are unique, none is reserved, and every IRI is one.
+    /// Whether the schema can be read unambiguously (A2): every object of a predicate has one
+    /// place. A predicate may have several columns and edge types in one type, and its objects
+    /// are told apart by what they are: a literal goes to the column of its datatype (one tagged
+    /// column for language-tagged strings), an IRI or a blank node to the column of IRIs or blank
+    /// nodes, else to the edge type of the type its node is a row of. So two columns of a type do
+    /// not share a predicate and an [`ObjectKind`], and no edge type shares one with a column of
+    /// its source: an IRI that names no row yet could be either. Edge types of one predicate from
+    /// one type differ in their destinations, as GraphAr's `(src, edge, dst)` requires. Names are
+    /// unique, none is reserved, and every IRI is one.
+    ///
+    /// What would reverse the column/edge rule: a writer that may hold a row until every IRI of
+    /// it names a row or the input ends, which a streamed chunk cannot.
     ///
     /// # Errors
     /// The first thing that is not so.
@@ -306,7 +343,7 @@ impl Schema {
                 iri(shape)?;
             }
             let mut names: HashMap<&str, ()> = HashMap::new();
-            let mut predicates: HashMap<&str, String> = HashMap::new();
+            let mut places: HashMap<(&str, ObjectKind), String> = HashMap::new();
             for c in &v.columns {
                 if c.name == SUBJECT
                     || c.name.starts_with("_graphAr")
@@ -320,12 +357,18 @@ impl Schema {
                     iri(dt)?;
                 }
                 let at = format!("{}.{}", v.label, c.name);
-                if let Some(other) = predicates.insert(&c.predicate, at.clone()) {
+                if let Some(other) = places.insert((&c.predicate, c.object.kind()), at.clone()) {
                     return Err(ambiguous(&c.predicate, &other, &at));
                 }
             }
             for e in self.edges.iter().filter(|e| e.source == v.label) {
-                if let Some(other) = predicates.get(e.predicate.as_str()) {
+                let blank = self.vertex(&e.destination).is_some_and(|d| d.blank);
+                let kind = if blank {
+                    ObjectKind::BlankNode
+                } else {
+                    ObjectKind::Iri
+                };
+                if let Some(other) = places.get(&(e.predicate.as_str(), kind)) {
                     return Err(ambiguous(&e.predicate, other, &e.triple()));
                 }
             }
