@@ -976,3 +976,159 @@ fn a_graph_of_many_chunks_under_every_type_streams_back() {
         assert_eq!(set(back), set(triples.clone()), "{name}");
     }
 }
+
+const SHARED_SHEX: &str = r#"
+PREFIX ex: <https://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+ex:Paper {
+  ex:cites @ex:Paper * ; ex:cites @ex:Book * ;
+  ex:by @ex:Person + ; ex:by xsd:string * ;
+  ex:year xsd:integer ? ; ex:year xsd:string ?
+}
+ex:Book { ex:title xsd:string }
+ex:Person { ex:name xsd:string }
+"#;
+
+const SHARED_DATA: &str = r#"
+@prefix ex: <https://example.org/> .
+ex:p1 ex:cites ex:p2, ex:b1 ; ex:by ex:a1, "Anonymous" ; ex:year 2001 .
+ex:p2 ex:cites ex:p1, ex:b1 ; ex:by ex:a1 ; ex:year "circa 2001" .
+ex:b1 ex:title "A book" .
+ex:a1 ex:name "Ada" .
+"#;
+
+fn shared_nodes() -> HashMap<String, String> {
+    [
+        ("p1", "Paper"),
+        ("p2", "Paper"),
+        ("b1", "Book"),
+        ("a1", "Person"),
+    ]
+    .map(|(s, t)| (format!("https://example.org/{s}"), t.to_owned()))
+    .into_iter()
+    .collect()
+}
+
+/// **One predicate may have several places in a type**: an edge type per destination type, a
+/// column per datatype, and a column beside edge types. Every object comes back, whatever the order
+/// of the subjects and however they fall in chunks: an edge whose destination arrives later waits
+/// for it to say which edge type it is.
+#[test]
+fn one_predicate_reaches_every_type_and_datatype_it_names() {
+    let shapes = shapes::shex::from_compact(SHARED_SHEX).expect("ShExC");
+    let schema = shapes.schema();
+    let paper = schema.vertex("Paper").expect("Paper");
+    let columns: Vec<(&str, &Object)> = paper
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), &c.object))
+        .collect();
+    let xsd = |t: &str| Object::Literal(format!("http://www.w3.org/2001/XMLSchema#{t}"));
+    assert_eq!(
+        columns,
+        [
+            ("by", &xsd("string")),
+            ("year", &xsd("integer")),
+            ("year_2", &xsd("string")),
+        ]
+    );
+    let edges: Vec<String> = schema.edges.iter().map(|e| e.triple()).collect();
+    assert_eq!(
+        edges,
+        ["Paper_by_Person", "Paper_cites_Paper", "Paper_cites_Book"]
+    );
+
+    let given = turtle(SHARED_DATA);
+    let nodes = shared_nodes();
+    let all: Vec<String> = ["p1", "p2", "b1", "a1"]
+        .map(|s| format!("https://example.org/{s}"))
+        .to_vec();
+    let mut orders = vec![Vec::new()];
+    for _ in 0..all.len() {
+        orders = orders
+            .into_iter()
+            .flat_map(|o: Vec<&str>| {
+                all.iter()
+                    .filter(|s| !o.contains(&s.as_str()))
+                    .map(|s| {
+                        let mut o = o.clone();
+                        o.push(s);
+                        o
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    for order in &orders {
+        for chunk_size in [1, 2, 1 << 20] {
+            let store = InMemory::new();
+            let root = Path::from("g");
+            let options = Options {
+                chunk_size,
+                ..Options::default()
+            };
+            let written = block_on(write(
+                &store,
+                &root,
+                &shapes,
+                subjects(&nodes, by_subjects(&given, order)),
+                &options,
+            ))
+            .unwrap_or_else(|e| panic!("{order:?}, chunk {chunk_size}: {e}"));
+            let counts: Vec<u64> = written.edges.iter().map(|e| e.1).collect();
+            assert_eq!(counts, [2, 2, 2], "{order:?}, chunk {chunk_size}");
+            let back = block_on(read(&store, &root, &written.info, schema)).expect("read");
+            assert_eq!(
+                set(back),
+                set(given.clone()),
+                "{order:?}, chunk {chunk_size}"
+            );
+        }
+    }
+}
+
+/// An edge of several candidate types is checked once its destination says which: a forward
+/// reference to a subject of none of them is refused, and so is a source with too few edges of a
+/// type once its last such edge is placed.
+#[test]
+fn an_edge_of_several_types_is_checked_once_its_destination_arrives() {
+    let shapes = shapes::shex::from_compact(SHARED_SHEX).expect("ShExC");
+    let ex = |s: &str| format!("https://example.org/{s}");
+    let write_all = |text: &str, order: &[&str]| {
+        let given = turtle(text);
+        let order: Vec<String> = order.iter().map(|s| ex(s)).collect();
+        let order: Vec<&str> = order.iter().map(String::as_str).collect();
+        block_on(write(
+            &InMemory::new(),
+            &Path::from("g"),
+            &shapes,
+            subjects(&shared_nodes(), by_subjects(&given, &order)),
+            &Options::default(),
+        ))
+    };
+    // p1 cites a1 before a1 arrives, and a1 is a Person: neither a Paper nor a Book.
+    let err = write_all(
+        r#"@prefix ex: <https://example.org/> .
+        ex:p1 ex:cites ex:a1 ; ex:by ex:a1 .
+        ex:a1 ex:name "Ada" ."#,
+        &["p1", "a1"],
+    )
+    .expect_err("a Person is cited");
+    assert!(
+        matches!(&err, Error::Unplaced { triple, reason }
+            if triple.contains("cites") && reason == "its object is not a row of Paper or Book"),
+        "{err}"
+    );
+    // p1's one `ex:by` is a string: it has no Person, whatever else it waits for.
+    let err = write_all(
+        r#"@prefix ex: <https://example.org/> .
+        ex:p1 ex:cites ex:b1 ; ex:by "Anonymous" .
+        ex:b1 ex:title "A book" ."#,
+        &["p1", "b1"],
+    )
+    .expect_err("no Person");
+    assert!(
+        matches!(&err, Error::Missing { predicate, .. } if predicate == &ex("by")),
+        "{err}"
+    );
+}

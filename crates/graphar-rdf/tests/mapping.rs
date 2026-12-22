@@ -149,12 +149,36 @@ fn a2_refuses_one_iri_for_two_things() {
     s.vertices[1].class = s.vertices[0].class.clone();
     assert!(mapping(&s).is_ok());
 
+    // One predicate may have a column and an edge type: a date and a node are told apart.
     let mut s = schema();
     s.edges[0].predicate = s.vertices[0].columns[0].predicate.clone();
+    assert!(mapping(&s).is_ok(), "a literal column and an edge type");
+
+    // Not a column of IRIs and an edge type: an IRI that names no row yet could be either.
+    let mut s = schema();
+    s.vertices[0]
+        .columns
+        .push(column("seeAlso", Object::Iri, Cardinality::Set));
+    s.edges[0].predicate = s.vertices[0].columns[4].predicate.clone();
     assert!(
         mapping(&s).is_err(),
-        "a relation is not a column of its source"
+        "a column of IRIs and an edge type of one predicate"
     );
+
+    // Nor two columns of one predicate that hold the same objects.
+    let mut s = schema();
+    let mut twin = s.vertices[0].columns[0].clone();
+    twin.name = "placedOn_2".to_owned();
+    s.vertices[0].columns.push(twin);
+    assert!(mapping(&s).is_err(), "two columns of one date predicate");
+
+    // Two columns of one predicate and two datatypes are told apart by the datatype.
+    let mut s = schema();
+    let mut other = s.vertices[0].columns[0].clone();
+    other.name = "placedOn_2".to_owned();
+    other.object = Object::Literal("http://www.w3.org/2001/XMLSchema#string".into());
+    s.vertices[0].columns.push(other);
+    assert!(mapping(&s).is_ok(), "a date column and a string column");
 }
 
 #[test]

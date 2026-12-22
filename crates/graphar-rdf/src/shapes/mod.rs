@@ -22,6 +22,12 @@
 //! a shape or a property, is refused: a term map fixes its term type, so a table or a column holds
 //! one or the other.
 //!
+//! A predicate stated more than once in a shape (ShEx `ex:p @<A> ; ex:p @<B>`, or `ex:p` both
+//! a shape reference and a datatype) has a place for each: an edge type per destination, one label
+//! for all of them, and a column per kind of object, named as the next paragraph but one says. What
+//! [`crate::Schema::check`] cannot tell apart — a column of IRIs beside an edge type, two columns of
+//! one datatype — is refused there; the same property stated twice is one place.
+//!
 //! It is single-valued when its maximum is 1 and a set otherwise, and its minimum (`sh:minCount`,
 //! ShEx `min`, 1 unless said) is the fewest values [`crate::write()`] places for a node. A maximum
 //! of 0 forbids the predicate, and the document is refused: a property the shape forbids has no
@@ -43,7 +49,7 @@
 pub mod shacl;
 pub mod shex;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::SUBJECT;
 use crate::schema::{Cardinality, Column, EdgeType, Error, Object, Schema, VertexType};
@@ -158,8 +164,10 @@ fn schema(shapes: &[Shape]) -> Schema {
     for (i, shape) in typed.iter().enumerate() {
         let mut names = Names::new(&[SUBJECT]);
         let mut edge_names = Names::new(&[]);
-        let mut predicates = HashSet::new();
-        let mut columns = Vec::new();
+        // One edge label per predicate, whatever its destinations: GraphAr names an edge type
+        // by `(src, edge, dst)`.
+        let mut edge_labels: HashMap<&str, String> = HashMap::new();
+        let mut columns: Vec<Column> = Vec::new();
         let mut properties: Vec<_> = shape.properties.iter().collect();
         properties.sort_by(|a, b| a.predicate.cmp(&b.predicate));
         for Property {
@@ -169,36 +177,53 @@ fn schema(shapes: &[Shape]) -> Schema {
             min,
         } in properties
         {
-            if !predicates.insert(predicate.clone()) {
-                continue;
-            }
             let destination = match target {
                 Target::Shape(id) => by_shape(id),
                 Target::Column(_) => None,
             };
             match (destination, target) {
-                (Some(d), _) => schema.edges.push(EdgeType {
-                    label: edge_names.take(local(predicate)),
-                    source: label_of[i].clone(),
-                    destination: label_of[d].clone(),
-                    predicate: predicate.clone(),
-                    min: *min,
-                }),
-                (None, Target::Column(object)) => columns.push(Column {
-                    name: names.take(local(predicate)),
-                    predicate: predicate.clone(),
-                    object: object.clone(),
-                    cardinality: *cardinality,
-                    min: *min,
-                }),
-                // A shape no IRI names is no type: its values are IRIs.
-                (None, Target::Shape(_)) => columns.push(Column {
-                    name: names.take(local(predicate)),
-                    predicate: predicate.clone(),
-                    object: Object::Iri,
-                    cardinality: *cardinality,
-                    min: *min,
-                }),
+                (Some(d), _) => {
+                    // The same property stated twice is one edge type.
+                    if schema.edges.iter().any(|e| {
+                        e.source == label_of[i]
+                            && e.predicate == *predicate
+                            && e.destination == label_of[d]
+                    }) {
+                        continue;
+                    }
+                    let label = edge_labels
+                        .entry(predicate)
+                        .or_insert_with(|| edge_names.take(local(predicate)))
+                        .clone();
+                    schema.edges.push(EdgeType {
+                        label,
+                        source: label_of[i].clone(),
+                        destination: label_of[d].clone(),
+                        predicate: predicate.clone(),
+                        min: *min,
+                    });
+                }
+                (None, target) => {
+                    // A shape no IRI names is no type: its values are IRIs.
+                    let object = match target {
+                        Target::Column(object) => object.clone(),
+                        Target::Shape(_) => Object::Iri,
+                    };
+                    // The same property stated twice is one column.
+                    if columns
+                        .iter()
+                        .any(|c| c.predicate == *predicate && c.object.kind() == object.kind())
+                    {
+                        continue;
+                    }
+                    columns.push(Column {
+                        name: names.take(local(predicate)),
+                        predicate: predicate.clone(),
+                        object,
+                        cardinality: *cardinality,
+                        min: *min,
+                    });
+                }
             }
         }
         schema.vertices.push(VertexType {
