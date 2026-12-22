@@ -66,21 +66,26 @@ export interface TableQuery {
  * **The tables of a graph**, as a producer that typed them hands them over — `@fossil-lang/types`'
  * `Plan` is one, structurally:
  *
- * - `schema.nodes[i]` names `vertices[i]`: its label, and each property's column by `name` and its
- *   predicate by `iri`. The query answers `subject` — an IRI, or a blank node as `_:` and its label
+ * - `schema.nodes[i]` names `vertices[i]`: its label, and each property's column by `name`, its
+ *   predicate by `iri`, and what its values are by `object`: `iri`, `blank`, or a literal's
+ *   datatype IRI (`rdf:langString` for a tagged text) — as the layout names a column's. The query answers `subject` — an IRI, or a blank node as `_:` and its label
  *   — and the columns, typed: a multi-valued property a list, a tagged text `STRUCT(value, lang)` (its tag one the shape lists),
  *   an absent value `NULL`. One row a subject.
  * - `schema.edges[i]` names `edges[i]`: the source and destination types and the predicate. The
  *   query answers `(source, destination)`, the two subjects.
  *
- * A type is matched to the shapes' by its label, a column by its predicate, an edge type by its
- * source, predicate and destination. A property with no predicate is not RDF, and is not written.
+ * A type is matched to the shapes' by its label, a column by its predicate and what its values are,
+ * an edge type by its source, predicate and destination. A predicate the shapes give one column
+ * needs no `object`; one they give several (`ex:year xsd:integer ; ex:year xsd:string`) needs it
+ * on each property of it, since only it says which column a property fills: matched by the
+ * predicate alone, every column of it would read the same values. The languages of a tagged text
+ * are one property, its `STRUCT`s split by tag. A property with no predicate is not RDF, and is not written.
  */
 export interface Tables {
   readonly schema: {
     readonly nodes: readonly {
       readonly label: string;
-      readonly properties: readonly { readonly name: string; readonly iri?: string }[];
+      readonly properties: readonly { readonly name: string; readonly iri?: string; readonly object?: string }[];
     }[];
     readonly edges: readonly { readonly source: string; readonly destination: string; readonly iri?: string }[];
   };
@@ -348,8 +353,18 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
     }
     for (const p of node.properties) {
       if (p.iri === undefined || (p.iri === RDF_TYPE && v.class)) continue;
-      if (!v.columns.some((c) => c.predicate === p.iri)) {
+      const of = v.columns.filter((c) => c.predicate === p.iri);
+      if (of.length === 0) {
         throw new GraphArError('unknown', `${node.label}.${p.name}: <${p.iri}> is no column of ${node.label} in the shapes`);
+      }
+      if (p.object !== undefined && !of.some((c) => c.object === p.object)) {
+        throw new GraphArError('unknown', `${node.label}.${p.name}: <${p.iri}> has no column of ${p.object} in ${node.label}`);
+      }
+      if (p.object === undefined && new Set(of.map((c) => c.object)).size > 1) {
+        throw new GraphArError(
+          'ambiguous',
+          `${node.label}.${p.name}: <${p.iri}> has a column of each of ${[...new Set(of.map((c) => c.object))].join(', ')}; say which this is by its \`object\``,
+        );
       }
     }
   });
@@ -379,9 +394,12 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
         for (let r = 0; r < described.numRows; r++) {
           typeOf.set(String(described.getChild('column_name')?.get(r)), String(described.getChild('column_type')?.get(r)));
         }
-        const columnOf = (predicate: string): string | null => node.properties.find((p) => p.iri === predicate)?.name ?? null;
+        // The producer's column of a layout column: its predicate's, and of its objects when the
+        // producer says (a predicate of several columns has it on each, as checked above).
+        const columnOf = (predicate: string, object?: string): string | null =>
+          node.properties.find((p) => p.iri === predicate && (object === undefined || p.object === undefined || p.object === object))?.name ?? null;
         const cells = v.columns.map((c) => {
-          const from = columnOf(c.predicate);
+          const from = columnOf(c.predicate, c.object);
           const e = from === null ? null : `t.${ident(from)}`;
           const tags = v.columns.flatMap((x) => (x.predicate === c.predicate && x.lang ? [x.lang] : []));
           return `${cell(c, e, from === null ? 'VARCHAR' : typeOf.get(from) ?? 'VARCHAR', `${v.label}.${c.name}`, tags)} AS ${ident(c.name)}`;
