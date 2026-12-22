@@ -218,3 +218,53 @@ describe('write and read back blank nodes', () => {
     expect((await rdf(g))!.vertexTypes.find((v) => v.type === 'Address')!.properties[0]!.termType).toBe('BlankNode');
   });
 });
+
+describe('a predicate of several columns', () => {
+  // `ex:year` is an integer for one paper and a text for another: two columns, one predicate.
+  const shapes: Shapes = {
+    syntax: 'shexc',
+    text: `PREFIX ex: <${EX}>
+PREFIX xsd: <${XSD}>
+<${EX}shapes/Paper> { ex:year xsd:integer ? ; ex:year xsd:string ? }`,
+  };
+  const tables = (object: { int?: string; text?: string }): Tables => ({
+    schema: {
+      nodes: [
+        {
+          label: 'Paper',
+          properties: [
+            { name: 'year_n', iri: `${EX}year`, ...(object.int === undefined ? {} : { object: object.int }) },
+            { name: 'year_t', iri: `${EX}year`, ...(object.text === undefined ? {} : { object: object.text }) },
+          ],
+        },
+      ],
+      edges: [],
+    },
+    vertices: [
+      {
+        label: 'Paper',
+        sql: `SELECT '${EX}p1' AS subject, 2001::BIGINT AS year_n, NULL::VARCHAR AS year_t UNION ALL SELECT '${EX}p2', NULL, 'circa 2001'`,
+      },
+    ],
+    edges: [],
+  });
+
+  it('fills each column from the property of its objects', async () => {
+    const { dir, put } = await directory();
+    await write(await engine(), put, { shapes, tables: tables({ int: `${XSD}integer`, text: `${XSD}string` }) });
+    const e = await engine();
+    await using g = await attach(e, 'years', (ps) => ps.map((p) => `${dir}/${p}`), { entry: 'graph.graph.yml' });
+    const back = await lines(e, (await rdf(g))!.match().sql);
+    expect(back.sort()).toEqual([
+      `<${EX}p1> <${EX}year> "2001"^^<${XSD}integer>`,
+      `<${EX}p2> <${EX}year> "circa 2001"`,
+    ]);
+  });
+
+  it('refuses a property that does not say which column it is, before anything is put', async () => {
+    const { put, paths } = await directory();
+    const err = await write(await engine(), put, { shapes, tables: tables({ int: `${XSD}integer` }) }).catch((x: unknown) => x);
+    expect(err).toMatchObject({ name: 'GraphArError', code: 'ambiguous' });
+    expect(paths).toEqual([]);
+  });
+});
