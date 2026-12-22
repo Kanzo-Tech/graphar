@@ -30,8 +30,10 @@ shapes.ttl             the shape document, exactly as given (or shapes.shex, sha
 | a predicate with a literal value | a column |
 | a predicate pointing at a node of another shape | an edge type `<Shape>_<predicate>_<Shape>` |
 | several values | `cardinality: set` |
-| `rdf:langString` | the user-defined type `langString`, declared as `gar/v1 (langString)` |
-| `xsd:gYear` | the user-defined type `year`, an `int32`, declared as `gar/v1 (year)` |
+| a language-tagged string | a `string` column per language the shape lists (`sh:languageIn ("en" "es")`, ShEx `[@en @es]`): `label_en`, `label_es`, the tag in the mapping (`rml:language`) |
+| `xsd:gYear`, `xsd:decimal`, … | a `string` column of the lexical form, the datatype in the mapping |
+
+Every column is of a type the specification lists, so GraphAr's C++ library opens the graph whole.
 
 The writer accepts a graph that conforms to the closed reading of its shapes: every subject belongs
 to exactly one shape, and every triple fits that shape's properties, cardinalities included. A
@@ -40,7 +42,7 @@ offending subject or triple, and nothing is committed. The information files are
 
 The RDF reading is one plan in the mapping algebra of Min Oo and Hartig (ESWC 2025), and
 `mapping.ttl` is that plan serialized as RML-Core. Each triples map is named after the GraphAr
-names it reads (`<#Person>`, `<#Person/nick>`, `<#Person_knows_Person>`) and declares
+names it reads (`<#Person>`, `<#Person/nick_en>`, `<#Person_knows_Person>`) and declares
 `dct:conformsTo` its shape. Reading back gives the triples that were written, up to the canonical
 lexical form of literals (`"031"^^xsd:integer` reads as `"31"`).
 
@@ -124,12 +126,12 @@ user-defined data types", format.md, *Property Data Types*), and C++ parses the 
 (`gar/v1 (langString)`) but not the type. As a result, `GraphInfo::Load` rejects any graph that uses
 one, and the same happens with `time`.
 
-These crates follow the specification. `langString` is `STRUCT<value, lang>` stored with
-`cardinality: set`, and `year` is the year number as an `int32`; the caller supplies each one's
-Arrow type, since GraphAr defines none. `@kanzo-tech/graphar` states every property's GraphAr type
-as `Property.dataType`, so a reader knows a `year` is a year without reading the mapping.
-[`conformance/user_defined`](conformance/user_defined) is such a graph. `read_cpp.py` records that
-C++ refuses it, and that check starts failing the day C++ accepts it.
+graphar-parquet follows the specification: the caller supplies a user-defined type's Arrow type,
+since GraphAr defines none, and [`conformance/user_defined`](conformance/user_defined) is such a
+graph. `read_cpp.py` records that C++ refuses it, and that check starts failing the day C++ accepts
+it. graphar-rdf declares none, so that C++ opens every graph it writes: a language-tagged string is a
+`string` column per language and a year its lexical form, and `read_cpp.py` reads the three
+graphs of `conformance/rdf` through C++ to hold it.
 
 ## Releasing
 

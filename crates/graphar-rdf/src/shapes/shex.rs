@@ -9,7 +9,7 @@ use shex_ast::{
 };
 
 use super::{Property, Shape, Shapes, Syntax, Target};
-use crate::schema::{Cardinality, Error, Object};
+use crate::schema::{Cardinality, Error, Object, untagged};
 use crate::{RDF_LANG_STRING, RDF_TYPE};
 
 /// The source IRI that names a document in rudof's errors; nothing resolves against it.
@@ -116,10 +116,41 @@ fn shapes(shex: &ShEx) -> Result<Vec<Shape>, Error> {
                                     matches!(v, ValueSetValue::ObjectValue(ObjectValue::IriRef(_)))
                                 })
                         });
+                        // A value set of languages (`[@en @es]`) lists the columns of a
+                        // language-tagged string; a stem (`[@en~]`) names none.
+                        let languages: Vec<String> = nc
+                            .values()
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|v| match v {
+                                ValueSetValue::Language { language_tag } => {
+                                    Some(language_tag.as_str().to_ascii_lowercase())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let tagged = !languages.is_empty()
+                            && nc.values().is_some_and(|vs| vs.len() == languages.len());
+                        let stems = nc.values().is_some_and(|vs| {
+                            vs.iter().any(|v| {
+                                matches!(
+                                    v,
+                                    ValueSetValue::LanguageStem { .. }
+                                        | ValueSetValue::LanguageStemRange { .. }
+                                )
+                            })
+                        });
+                        if stems {
+                            return Err(untagged(&format!("<{id}>"), &predicate));
+                        }
                         match (nc.datatype().as_ref().and_then(iri), nc.node_kind()) {
                             (Some(dt), _) if dt == RDF_LANG_STRING => {
-                                Target::Column(Object::LangString)
+                                if !tagged {
+                                    return Err(untagged(&format!("<{id}>"), &predicate));
+                                }
+                                Target::Languages(languages)
                             }
+                            (None, None) if tagged => Target::Languages(languages),
                             (Some(dt), _) => Target::Column(Object::Literal(dt)),
                             (None, Some(NodeKind::Iri)) => Target::Column(Object::Iri),
                             (None, Some(NodeKind::BNode)) => Target::Column(Object::BlankNode),

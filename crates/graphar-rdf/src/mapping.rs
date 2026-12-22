@@ -6,8 +6,8 @@
 //! the logical sources: a triples map per [`Map`], over its table (`rml:SQL2008Table`) or its query
 //! (`rml:SQL2008Query`). A table is `rml:iterator "\"Person\""`, a delimited SQL identifier, so
 //! `Person` is not folded to `person` and `Order` is not a reserved word. A language-tagged
-//! object reads its tag per row (`rml:languageMap`), so the mapping is a function of the schema
-//! alone, and written before the data.
+//! object's tag is its column's, a constant (`rml:language "en"`): the shape lists the languages,
+//! so the mapping is a function of the schema alone, and written before the data.
 //!
 //! **A vertex type's triples map says which shape its subjects conform to**: `dct:conformsTo`
 //! (DCMI Metadata Terms, "an established standard to which the described resource conforms"),
@@ -132,9 +132,9 @@ fn term_map(e: &Expr) -> Result<TermMap, Error> {
             datatype: datatype.as_deref().map(iri).transpose()?,
             ..reading(attribute)
         },
-        Expr::LangLiteral { value, lang: tag } => TermMap {
-            language: Some(LanguageMap::Reference(reference(tag))),
-            ..reading(value)
+        Expr::LangLiteral { attribute, lang } => TermMap {
+            language: Some(LanguageMap::Constant(lang.clone())),
+            ..reading(attribute)
         },
     })
 }

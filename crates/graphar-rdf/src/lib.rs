@@ -10,7 +10,7 @@
 //!   document makes one ([`shapes`]), and so does a host that already has a typed graph (fossil,
 //!   from its program's graph type), whose types have no shape.
 //! - [`plan()`] is the reading of a [`Schema`] in the algebra: a union of [`Map`]s, one per vertex
-//!   type, per edge type and per multi-valued or language-tagged column. It reads no data, so a
+//!   type, per edge type and per multi-valued column. It reads no data, so a
 //!   host can ask for it, or for [`mapping()`], its RML-Core text, before writing. [`rml()`] makes
 //!   it a mapping in the AST of the `rml` crate (Kanzo-Tech/rml), which writes the text:
 //!   graphar-rdf says what the tables mean, and how a mapping is written is `rml`'s.

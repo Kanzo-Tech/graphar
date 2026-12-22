@@ -26,7 +26,7 @@ property_groups:
         is_primary: false
         is_nullable: true
       - name: graduated
-        data_type: year
+        data_type: string
         is_primary: false
         is_nullable: true
       - name: height
@@ -41,12 +41,17 @@ property_groups:
         data_type: timestamp
         is_primary: false
         is_nullable: true
-      - name: motto
-        data_type: langString
+      - name: motto_en
+        data_type: string
         is_primary: false
         is_nullable: true
-      - name: nick
-        data_type: langString
+      - name: nick_en
+        data_type: string
+        is_primary: false
+        is_nullable: true
+        cardinality: set
+      - name: nick_es
+        data_type: string
         is_primary: false
         is_nullable: true
         cardinality: set
@@ -63,4 +68,4 @@ property_groups:
         data_type: string
         is_primary: false
         is_nullable: true
-version: gar/v1 (langString,year)
+version: gar/v1

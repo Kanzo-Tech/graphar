@@ -5,7 +5,7 @@
 Loads every vertex and edge table of the graph into DuckDB (and, with --pg, PostgreSQL), runs the
 graph's mapping.ttl (RML-Core) through Morph-KGC on each and through RMLMapper on PostgreSQL, and compares each output with the
 expected triples as RDF graphs (a simple literal as xsd:string, and an integer, boolean, double
-or float literal, and a year, in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
+or float literal in its canonical lexical form, which is how graphar-rdf stores and reads it back). Prints one JSON object per processor and exits non-zero if any differs or fails.
 
 The mapping is run **as written**, but for three defects of Morph-KGC 2.10 that no mapping can
 avoid, each a rewrite here (findings F6 to F8 of the run over fossil's programs, 2026-10-19):
@@ -18,8 +18,7 @@ One defect of RMLMapper 8.1.0 is not rewritten but **explained**: a difference c
 if every missing triple has its extra twin and the pair is that defect. F5: a boolean read from
 PostgreSQL is written "t"/"f" where the natural mapping of SQL to RDF says "true"/"false". One of
 Morph-KGC 2.10 is explained the same way: F9, an integer column with a NULL is read through pandas
-as floats, and its values are written "2012.0" (a year's "999.0") where the column holds 2012 and
-999. A processor whose
+as floats, and its values are written "41.0" where the column holds 41. A processor whose
 differences are all explained is reported `equal: false, explained: true`, and does not fail the
 run.
 
@@ -54,7 +53,6 @@ INTEGERS = {URIRef(XSD + t) for t in ("integer", "long", "int")}
 XSD_BOOLEAN = URIRef(XSD + "boolean")
 FLOATS = {URIRef(XSD + t) for t in ("double", "float")}
 XSD_DATE_TIME = URIRef(XSD + "dateTimeStamp")
-XSD_G_YEAR = URIRef(XSD + "gYear")
 # rdflib logs every literal it cannot map to a Python value: those are data, kept as written.
 logging.getLogger("rdflib").setLevel(logging.CRITICAL)
 
@@ -72,18 +70,8 @@ def canon(g):
             o = Literal(canonical_float(str(o)), datatype=o.datatype)
         elif isinstance(o, Literal) and o.datatype == XSD_DATE_TIME:
             o = Literal(canonical_instant(str(o)), datatype=o.datatype)
-        elif isinstance(o, Literal) and o.datatype == XSD_G_YEAR:
-            o = Literal(canonical_year(str(o)), datatype=o.datatype)
         out.add((s, p, o))
     return out
-
-
-def canonical_year(text):
-    """XML Schema 1.1's canonical form of a year (§3.3.11): four digits at least, `-` before a year
-    before 0. The column is the year's number (the user-defined `year`), which a processor writes
-    as the engine's text, `999` for `0999`."""
-    digits = text.lstrip("-")
-    return ("-" if text.startswith("-") else "") + digits.zfill(4)
 
 
 def canonical_float(text):
@@ -162,8 +150,6 @@ PGTYPE = {
 def pgtype(t):
     if t.endswith("[]"):
         return pgtype(t[:-2]) + "[]"
-    if t.replace('"', "").startswith("STRUCT(value VARCHAR, lang VARCHAR)"):
-        return "langstr"
     return PGTYPE[t]
 
 
@@ -178,24 +164,12 @@ def load_pg(con, dsn):
     admin.close()
     pg = psycopg2.connect(dsn + f" dbname={db}")
     cur = pg.cursor()
-    cur.execute("CREATE TYPE langstr AS (value text, lang text)")
     for (table,) in con.execute("SELECT table_name FROM information_schema.tables").fetchall():
         cols = con.execute(f'DESCRIBE "{table}"').fetchall()
         types = [pgtype(c[1]) for c in cols]
         cur.execute(f'CREATE TABLE "{table}" (' + ", ".join(f'"{c[0]}" {t}' for c, t in zip(cols, types)) + ")")
         for row in con.execute(f'SELECT * FROM "{table}"').fetchall():
-            values = []
-            for v, t in zip(row, types):
-                if t == "langstr" and v is not None:
-                    v = (v["value"], v["lang"])
-                elif t == "langstr[]" and v is not None:
-                    v = [(x["value"], x["lang"]) for x in v]
-                values.append(v)
-            # A composite is written with ROW(...)::langstr; psycopg2 adapts a tuple to ROW.
-            marks = []
-            for v, t in zip(values, types):
-                marks.append("%s::langstr" if t == "langstr" else ("%s::langstr[]" if t == "langstr[]" else "%s"))
-            cur.execute(f'INSERT INTO "{table}" VALUES (' + ",".join(marks) + ")", values)
+            cur.execute(f'INSERT INTO "{table}" VALUES (' + ",".join("%s" for _ in row) + ")", list(row))
     pg.commit()
     pg.close()
     return db
@@ -291,7 +265,7 @@ def defect(want, got):
         return "F5"
     if w.datatype == g.datatype and str(g).endswith(".0"):
         whole = str(g)[:-2]
-        if (w.datatype == XSD_G_YEAR and canonical_year(whole) == str(w)) or (w.datatype in INTEGERS and whole == str(w)):
+        if w.datatype in INTEGERS and whole == str(w):
             return "F9"
     return None
 

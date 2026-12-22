@@ -16,8 +16,8 @@ shape:Person {
   ex:graduated xsd:gYear ? ;
   ex:seen xsd:dateTime ? ;
   ex:active xsd:boolean ? ;
-  ex:nick rdf:langString * ;
-  ex:motto rdf:langString ? ;
+  ex:nick [@en @es] * ;
+  ex:motto [@en] ? ;
   ex:homepage IRI ? ;
   ex:tag xsd:string * ;
   ex:knows @shape:Person * ;
@@ -26,6 +26,6 @@ shape:Person {
 
 shape:Organization {
   rdf:type [ ex:Organization ] ;
-  schema:name rdf:langString ;
+  schema:name [@en] ;
   ex:founded xsd:int ?
 }

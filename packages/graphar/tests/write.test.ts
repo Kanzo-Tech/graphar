@@ -44,22 +44,22 @@ function tables(change: { personName?: string; acmeName?: string } = {}): Tables
     change.personName === undefined ? `${value ?? 'NULL'}::VARCHAR` : value === undefined ? 'NULL::VARCHAR[]' : value.startsWith('[') ? value : `[${value}]`;
   const person = (
     s: string,
-    cols: { fname?: string; sname?: string; age?: number; height?: number; born?: string; joined?: string; graduated?: number; seen?: string; active?: boolean; nick?: string; motto?: string; homepage?: string; tag?: string },
+    cols: { fname?: string; sname?: string; age?: number; height?: number; born?: string; joined?: string; graduated?: string; seen?: string; active?: boolean; nick?: string; motto?: string; homepage?: string; tag?: string },
   ) =>
     `SELECT '${EX}${s}' AS subject, '${EX}Person' AS type, ${name(cols.fname)} AS fname, ${cols.sname ?? 'NULL'}::VARCHAR AS sname, ` +
     `${cols.age ?? 'NULL'}::BIGINT AS age, ${cols.height ?? 'NULL'}::DOUBLE AS height, ${cols.born ?? 'NULL'}::DATE AS born, ` +
-    `${cols.joined ?? 'NULL'}::TIMESTAMPTZ AS joined, ${cols.graduated ?? 'NULL'}::BIGINT AS graduated, ${cols.seen ?? 'NULL'}::TIMESTAMP AS seen, ` +
+    `${cols.joined ?? 'NULL'}::TIMESTAMPTZ AS joined, ${cols.graduated ?? 'NULL'}::VARCHAR AS graduated, ${cols.seen ?? 'NULL'}::TIMESTAMP AS seen, ` +
     `${cols.active ?? 'NULL'}::BOOLEAN AS active, ${cols.nick ?? 'NULL'}::STRUCT(value VARCHAR, lang VARCHAR)[] AS nick, ` +
     `${cols.motto ?? 'NULL'}::STRUCT(value VARCHAR, lang VARCHAR) AS motto, ${cols.homepage ?? 'NULL'}::VARCHAR AS homepage, ${cols.tag ?? 'NULL'}::VARCHAR[] AS tag`;
   const persons = [
     person('alice', {
       fname: change.personName ?? `'Alice'`, sname: `'Alice Liddell'`, age: 30, height: 1.68, born: `'1990-05-01'`,
-      joined: `'2020-03-01 09:30:00+00'`, graduated: 2012, seen: `'2024-01-31 18:45:00'`, active: true,
+      joined: `'2020-03-01 09:30:00+00'`, graduated: `'2012'`, seen: `'2024-01-31 18:45:00'`, active: true,
       nick: `[${tagged('Al', 'en')}, ${tagged('Ali', 'es')}]`, motto: tagged('Curiouser', 'en'), homepage: `'https://alice.example'`, tag: `['a', 'b']`,
     }),
     person('bob', { fname: `'Bob'`, age: 31, height: 1.8, born: `'1985-11-01'`, joined: `'2021-06-15 08:00:00.250+00'`, active: false }),
     person('carol', { fname: `'Carol'`, age: 25 }),
-    person('dave', { age: 41, graduated: 999 }),
+    person('dave', { age: 41, graduated: `'0999'` }),
   ].join(' UNION ALL ');
   const pairs = (rows: [string, string][]) => rows.map(([s, o]) => `SELECT '${EX}${s}' AS source, '${EX}${o}' AS destination`).join(' UNION ALL ');
   return {
@@ -148,6 +148,14 @@ describe('write refuses', () => {
     const shapes: Shapes = { syntax: 'shexc', text: await readFile(join(DATA, 'people.shex'), 'utf8') };
     const err = await write(await engine(), put, { shapes, tables: tables({ acmeName: 'NULL::STRUCT(value VARCHAR, lang VARCHAR)' }) }).catch((x: unknown) => x);
     expect(String(err)).toContain('<https://example.org/acme> does not conform');
+    expect(paths).not.toContain('graph.graph.yml');
+  });
+
+  it('a tagged text in a language its shape does not list', async () => {
+    const shapes: Shapes = { syntax: 'shexc', text: await readFile(join(DATA, 'people.shex'), 'utf8') };
+    const { put, paths } = await directory();
+    const err = await write(await engine(), put, { shapes, tables: tables({ acmeName: tagged('ACME', 'fr') }) }).catch((x: unknown) => x);
+    expect(String(err)).toContain('Organization.name_en: a tagged text in a language its shape does not list (en)');
     expect(paths).not.toContain('graph.graph.yml');
   });
 

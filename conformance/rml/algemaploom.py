@@ -41,9 +41,9 @@ def term(g, node):
     if kind == rml("IRI"):
         return f"toIRI({ref})"
     dt = g.value(node, rml("datatype"))
-    lang = g.value(node, rml("languageMap"))
+    lang = g.value(node, rml("language"))
     if lang is not None:
-        return f"toLangLiteral({ref}, {g.value(lang, rml('reference'))})"
+        return f"toLangLiteral({ref}, {lang})"
     return f"toLiteral({ref}, {dt})"
 
 

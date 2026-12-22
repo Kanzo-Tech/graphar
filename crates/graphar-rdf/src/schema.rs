@@ -2,20 +2,13 @@
 
 use std::collections::HashMap;
 
-use arrow_schema::{DataType as Arrow, Field, Fields};
 use graphar_info::{
     AdjListType, AdjacentList, DataType, EdgeInfo, FileType, GraphInfo, InfoVersion, Property,
     PropertyGroup, VertexInfo,
 };
-use graphar_parquet::UserTypes;
 
 use crate::term::storage_of;
 use crate::{RDF_LANG_STRING, SUBJECT};
-
-/// The user-defined type of a language-tagged string: `gar/v1 (langString)`.
-pub(crate) const LANG_STRING: &str = "langString";
-/// The user-defined type of a year, `xsd:gYear`: `gar/v1 (year)`, an `int32`.
-pub(crate) const YEAR: &str = "year";
 
 /// The RDF reading of a GraphAr graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,7 +51,9 @@ pub struct Column {
     /// How many objects one subject has in it.
     pub cardinality: Cardinality,
     /// The fewest objects one subject has in it: SHACL `sh:minCount`, ShEx `min`. Placing a
-    /// subject with fewer is refused ([`Error::Missing`]).
+    /// subject with fewer is refused ([`Error::Missing`]). The columns of one predicate's
+    /// languages count their objects together: a shape's minimum is of the predicate's values,
+    /// whatever their language, so each has it and it holds of their sum.
     pub min: u32,
 }
 
@@ -69,8 +64,15 @@ pub enum Object {
     Iri,
     /// Blank nodes, as their labels.
     BlankNode,
-    /// Language-tagged strings: `STRUCT<value, lang>`, GraphAr's user-defined `langString`.
-    LangString,
+    /// Language-tagged strings of this one language, its tag in lower case: a `string` column of
+    /// their lexical forms, and the tag a constant of the mapping (`rml:language`). A predicate
+    /// with several languages has a column for each, as its shape lists them (`sh:languageIn`,
+    /// ShEx `[@en @es]`): the shape is the only place the languages are known before the data,
+    /// and a GraphAr column has one standard type, so neither a struct nor a `tag@text` form
+    /// stores the tag.
+    ///
+    /// What would reverse it: a GraphAr type that holds a text and its tag, which C++ reads.
+    LangString(String),
     /// Literals of this datatype, stored as [`Storage`] says.
     Literal(String),
 }
@@ -83,8 +85,8 @@ pub enum ObjectKind<'a> {
     Iri,
     /// A blank node.
     BlankNode,
-    /// A language-tagged string.
-    LangString,
+    /// A language-tagged string of this language.
+    LangString(&'a str),
     /// A literal of this datatype.
     Literal(&'a str),
 }
@@ -96,8 +98,7 @@ impl Object {
         match self {
             Self::Iri => ObjectKind::Iri,
             Self::BlankNode => ObjectKind::BlankNode,
-            Self::LangString => ObjectKind::LangString,
-            Self::Literal(dt) if dt == RDF_LANG_STRING => ObjectKind::LangString,
+            Self::LangString(tag) => ObjectKind::LangString(tag),
             Self::Literal(dt) => ObjectKind::Literal(dt),
         }
     }
@@ -147,10 +148,6 @@ pub enum Storage {
     Double,
     /// `float`.
     Float,
-    /// The user-defined `langString`.
-    LangString,
-    /// The user-defined `year`: an `xsd:gYear` as its year number, an `int32`.
-    Year,
 }
 
 /// Why a schema is not one a graph can be written or read by.
@@ -236,6 +233,29 @@ pub enum Error {
     Invalid(String),
 }
 
+/// A column of `rdf:langString` with no language: a language-tagged string's column is the
+/// column of one language ([`Object::LangString`]), and only the shape can say which.
+pub(crate) fn untagged(at: &str, predicate: &str) -> Error {
+    Error::Shapes(format!(
+        "{at}, the property <{predicate}>, admits language-tagged strings and lists no \
+         language: declare them (`sh:languageIn (\"en\" \"es\")`, ShEx `[@en @es]`), a column each"
+    ))
+}
+
+/// Whether `tag` is a language tag (BCP 47's `langtag` as RDF 1.1 Turtle's `LANGTAG` admits it:
+/// letters, then `-` and letters or digits) in lower case, as oxrdf keeps a parsed one.
+pub(crate) fn language(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()))
+        && parts.all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
 fn typed(types: &[String]) -> String {
     match types {
         [] => "has no type".to_owned(),
@@ -249,9 +269,7 @@ impl Column {
     #[must_use]
     pub fn storage(&self) -> Storage {
         match &self.object {
-            Object::Iri | Object::BlankNode => Storage::String,
-            Object::LangString => Storage::LangString,
-            Object::Literal(dt) if dt == RDF_LANG_STRING => Storage::LangString,
+            Object::Iri | Object::BlankNode | Object::LangString(_) => Storage::String,
             Object::Literal(dt) => storage_of(dt),
         }
     }
@@ -270,45 +288,15 @@ impl Storage {
             Self::Timestamp => DataType::Timestamp,
             Self::Double => DataType::Double,
             Self::Float => DataType::Float,
-            Self::LangString => DataType::UserDefined(LANG_STRING.to_owned()),
-            Self::Year => DataType::UserDefined(YEAR.to_owned()),
         }
     }
-
-    /// The user-defined type it is, if it is one.
-    #[must_use]
-    pub fn user_defined(self) -> Option<&'static str> {
-        match self {
-            Self::LangString => Some(LANG_STRING),
-            Self::Year => Some(YEAR),
-            _ => None,
-        }
-    }
-}
-
-/// The Arrow type of `langString`: `STRUCT<value: STRING, lang: STRING>`.
-#[must_use]
-pub fn lang_string_type() -> Arrow {
-    Arrow::Struct(Fields::from(vec![
-        Field::new("value", Arrow::Utf8, false),
-        Field::new("lang", Arrow::Utf8, false),
-    ]))
-}
-
-/// The user-defined types a graph of this crate declares, with their Arrow types.
-#[must_use]
-pub fn user_types() -> UserTypes {
-    UserTypes::from([
-        (LANG_STRING.to_owned(), lang_string_type()),
-        (YEAR.to_owned(), Arrow::Int32),
-    ])
 }
 
 impl Schema {
     /// Whether the schema can be read unambiguously (A2): every object of a predicate has one
     /// place. A predicate may have several columns and edge types in one type, and its objects
-    /// are told apart by what they are: a literal goes to the column of its datatype (one tagged
-    /// column for language-tagged strings), an IRI or a blank node to the column of IRIs or blank
+    /// are told apart by what they are: a literal goes to the column of its datatype, or of its
+    /// language when it is tagged, an IRI or a blank node to the column of IRIs or blank
     /// nodes, else to the edge type of the type its node is a row of. So two columns of a type do
     /// not share a predicate and an [`ObjectKind`], and no edge type shares one with a column of
     /// its source: an IRI that names no row yet could be either. Edge types of one predicate from
@@ -353,8 +341,18 @@ impl Schema {
                     return Err(Error::Name(format!("{}.{}", v.label, c.name)));
                 }
                 iri(&c.predicate)?;
-                if let Object::Literal(dt) = &c.object {
-                    iri(dt)?;
+                match &c.object {
+                    Object::Literal(dt) if dt == RDF_LANG_STRING => {
+                        return Err(untagged(&format!("`{}`", v.label), &c.predicate));
+                    }
+                    Object::Literal(dt) => iri(dt)?,
+                    Object::LangString(tag) if !language(tag) => {
+                        return Err(Error::Invalid(format!(
+                            "{}.{}: `{tag}` is not a language tag in lower case",
+                            v.label, c.name
+                        )));
+                    }
+                    _ => {}
                 }
                 let at = format!("{}.{}", v.label, c.name);
                 if let Some(other) = places.insert((&c.predicate, c.object.kind()), at.clone()) {
@@ -399,18 +397,10 @@ impl Schema {
     /// property group, and adjacency lists ordered by source, every chunk `chunk_size` rows.
     #[must_use]
     pub fn graph_info(&self, name: &str, chunk_size: u64) -> GraphInfo {
-        // The user-defined types the columns use, in the order `Storage` names them.
-        let mut used: Vec<&str> = self
-            .vertices
-            .iter()
-            .flat_map(|v| &v.columns)
-            .filter_map(|c| c.storage().user_defined())
-            .collect();
-        used.sort_by_key(|t| [LANG_STRING, YEAR].iter().position(|u| u == t));
-        used.dedup();
+        // Every column is of a standard type: the version declares none of its own.
         let version = InfoVersion {
             version: 1,
-            user_define_types: used.into_iter().map(str::to_owned).collect(),
+            user_define_types: Vec::new(),
         };
         let property = |name: &str, data_type, primary: bool, nullable: bool, set: bool| Property {
             name: name.to_owned(),

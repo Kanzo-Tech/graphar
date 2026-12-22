@@ -271,11 +271,11 @@ describe('attach over user_defined: a list of a user-defined type', () => {
   // as LIST<STRUCT<value: STRING, lang: STRING>>, and the view reads that from the file.
   const user = 'user_defined.graph.yml';
 
-  it('reads the column as a DuckDB LIST of STRUCT, and says its type in GraphAr\'s words', async () => {
+  it('reads the column as a DuckDB LIST of STRUCT, and says GraphAr gives the type no meaning', async () => {
     const e = await engine();
     await using g = await attach(e, 'u', under(USER_DEFINED), { entry: user });
     expect(g.vertexTypes[0]!.properties.find((p) => p.name === 'labels')).toEqual({
-      name: 'labels', type: 'STRUCT("value" VARCHAR, lang VARCHAR)[]', dataType: 'langString', primary: false, nullable: true, list: true,
+      name: 'labels', type: 'STRUCT("value" VARCHAR, lang VARCHAR)[]', dataType: 'unknown', primary: false, nullable: true, list: true,
     });
     const types = await e.rows(`SELECT column_name, column_type FROM (DESCRIBE "u"."concept")`);
     expect(types).toEqual([

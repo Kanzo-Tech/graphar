@@ -32,8 +32,8 @@ fn schema() -> Schema {
                         Object::Literal("http://www.w3.org/2001/XMLSchema#date".into()),
                         Cardinality::Single,
                     ),
-                    column("labels", Object::LangString, Cardinality::Set),
-                    column("note", Object::LangString, Cardinality::Single),
+                    column("labels", Object::LangString("en".into()), Cardinality::Set),
+                    column("note", Object::LangString("es".into()), Cardinality::Single),
                     column(
                         "birth-year",
                         Object::Literal("http://www.w3.org/2001/XMLSchema#gYear".into()),
@@ -95,8 +95,8 @@ fn undelimited(sql: &str) -> String {
 fn every_table_is_a_delimited_name_and_every_query_standard_sql() {
     let text = mapping(&schema()).expect("a mapping");
     let iterators = iterators(&text);
-    // Two tables, two nested columns (the set and the tagged value), one edge.
-    assert_eq!(iterators.len(), 2 + 2 + 1, "{text}");
+    // Two tables, one set, one edge: a tagged value is a column of the table like any other.
+    assert_eq!(iterators.len(), 2 + 1 + 1, "{text}");
     for it in &iterators {
         if !it.starts_with("SELECT") {
             assert!(
@@ -182,20 +182,60 @@ fn a2_refuses_one_iri_for_two_things() {
 }
 
 #[test]
-fn the_mapping_is_the_plan_and_reads_each_language_per_row() {
+fn the_mapping_is_the_plan_and_gives_each_column_its_language() {
     let plan = graphar_rdf::plan(&schema()).expect("a plan");
     let rml = graphar_rdf::rml(&plan).expect("RML");
     assert_eq!(
         rml::rdf::write_turtle(&rml, Some(graphar_rdf::MAPPING_BASE)).expect("Turtle"),
         mapping(&schema()).expect("RML")
     );
-    // The plan in the algebra: the tagged column is the one extension the algebra lacks.
+    // The plan in the algebra: the tagged column is the one extension the algebra lacks, and its
+    // tag is a constant, the column's.
     let algebra = plan.to_string();
-    assert!(algebra.contains("toLangLiteral(value, lang)"), "{algebra}");
+    assert!(
+        algebra.contains(r#"toLangLiteral(value, "en")"#),
+        "{algebra}"
+    );
+    assert!(
+        algebra.contains(r#"toLangLiteral(note, "es")"#),
+        "{algebra}"
+    );
     assert!(algebra.starts_with("∪("));
 
     let text = mapping(&schema()).expect("RML");
-    assert!(text.contains("languageMap"), "{text}");
+    assert!(text.contains(r#"rml:language "en""#), "{text}");
+    assert!(!text.contains("languageMap"), "{text}");
+}
+
+#[test]
+fn a_tagged_column_has_one_language() {
+    // `rdf:langString` with no language is no column: only the shape knows the languages.
+    let mut s = schema();
+    s.vertices[0].columns[1].object =
+        Object::Literal("http://www.w3.org/1999/02/22-rdf-syntax-ns#langString".into());
+    let refused = mapping(&s)
+        .expect_err("a column of no language")
+        .to_string();
+    assert!(refused.contains("lists no language"), "{refused}");
+
+    // A tag is one in lower case, as oxrdf keeps a parsed one.
+    for tag in ["", "EN", "en_GB", "en-", "-en"] {
+        let mut s = schema();
+        s.vertices[0].columns[1].object = Object::LangString(tag.into());
+        assert!(mapping(&s).is_err(), "`{tag}`");
+    }
+
+    // Two languages of one predicate are two places; one language twice is one.
+    let mut s = schema();
+    let mut other = s.vertices[0].columns[1].clone();
+    other.name = "labels_es".to_owned();
+    other.object = Object::LangString("es".into());
+    s.vertices[0].columns.push(other.clone());
+    assert!(mapping(&s).is_ok(), "two languages");
+    other.name = "labels_en".to_owned();
+    other.object = Object::LangString("en".into());
+    s.vertices[0].columns.push(other);
+    assert!(mapping(&s).is_err(), "one language twice");
 }
 
 #[test]
@@ -224,7 +264,6 @@ fn a_triples_map_is_named_by_the_graphar_names_it_reads_and_says_its_shape() {
         [
             "Order",
             "Order/labels",
-            "Order/note",
             "Customer",
             "Order_placedBy_Customer"
         ]

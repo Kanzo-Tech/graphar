@@ -11,7 +11,10 @@ oracle, so it does not read them from the writer it checks.
 
     python conformance/read_cpp.py conformance
 
-Two graphs are under it. `sample` is opened and read. `user_defined` has a property typed
+Three kinds of graph are under it. `sample` is opened and read. `rdf/{shacl,shexc,shexj}`, what
+graphar-rdf wrote from `people.ttl` and each of its shape documents, is opened and read too: it
+declares no user-defined type, a language-tagged string being a `string` column per language
+(`nick_en`, `nick_es`) and an `xsd:gYear` its lexical form, so C++ opens it whole. `user_defined` has a property typed
 `data_type: langString` with `cardinality: set`, `langString` being declared by the graph's version,
 `gar/v1 (langString)`; on disk one Parquet `LIST<STRUCT<value: STRING, lang: STRING>>`: the
 specification allows it ("GraphAr also supports the user-defined data types, which can be used to
@@ -91,6 +94,32 @@ def sample(path):
     # `find_src` reads the offset chunk of the source's part.
     it = created.find_src(6, created.begin())
     check("created find_src(6) through the offsets", (it.source(), it.destination()), (6, 2))
+
+
+def rdf(root):
+    """The RDF graphs: every column of a standard type, read by C++ in every type it holds."""
+    for syntax in ["shacl", "shexc", "shexj"]:
+        g = graphar.GraphInfo.load(os.path.abspath(os.path.join(root, "rdf", syntax, "graph.graph.yml")))
+        check(f"rdf/{syntax} is validated", g.is_validated(), True)
+        check(f"rdf/{syntax} vertex types", [v.get_type() for v in g.get_vertex_infos()], ["Organization", "Person"])
+        person = g.get_vertex_info("Person")
+        names = [p.name for pg in person.get_property_groups() for p in pg.get_properties()]
+        check(f"rdf/{syntax} Person columns", names,
+              ["subject", "name", "active", "age", "born", "graduated", "height", "homepage", "joined",
+               "motto_en", "nick_en", "nick_es", "seen", "tag", "name_2"])
+        persons = graphar.VerticesCollection.Make(g, "Person")
+        # `IsValid` on every column makes C++ decode each in its own type; a type it does not hold throws.
+        check(f"rdf/{syntax} Person rows, the year and the tagged text as text",
+              [(v.property("subject"), v.property("graduated"), v.property("motto_en"), len(valid(v, names)))
+               for v in persons],
+              [("https://example.org/alice", "2012", "Curiouser", 15), ("https://example.org/bob", "", "", 15),
+               ("https://example.org/carol", "", "", 15), ("https://example.org/dave", "0999", "", 15)])
+        organizations = graphar.VerticesCollection.Make(g, "Organization")
+        check(f"rdf/{syntax} Organization rows",
+              [(v.property("subject"), v.property("name_en")) for v in organizations],
+              [("https://example.org/acme", "ACME")])
+        knows = graphar.EdgesCollection.Make(g, "Person", "knows", "Person", AdjListType.ordered_by_source)
+        check(f"rdf/{syntax} knows", [(e.source(), e.destination()) for e in knows], [(0, 1), (0, 2), (1, 0), (2, 3)])
 
 
 def refused(graph, what, message):
@@ -173,6 +202,7 @@ def full_part():
 
 def main(root):
     sample(os.path.join(root, "sample", "sample.graph.yml"))
+    rdf(root)
     user_defined(root)
     full_part()
 
