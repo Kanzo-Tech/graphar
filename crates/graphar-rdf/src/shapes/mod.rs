@@ -12,9 +12,16 @@
 //! - an **edge type** when its values must validate against another shape (`sh:node`, a ShEx
 //!   shape reference): the destination is a type, not a class;
 //! - a **column** of IRIs (`sh:nodeKind sh:IRI`, `sh:class`, a value set of IRIs, a reference to a
-//!   shape no IRI names), of blank nodes (`sh:nodeKind sh:BlankNode`, ShEx `BNODE`), of
-//!   language-tagged strings (`rdf:langString`, `sh:languageIn`), or of
-//!   literals of one datatype (`sh:datatype`).
+//!   shape no IRI names), of blank nodes (`sh:nodeKind sh:BlankNode`, ShEx `BNODE`), or of
+//!   literals of one datatype (`sh:datatype`);
+//! - a column **per language** of language-tagged strings, the languages the shape lists
+//!   (`sh:languageIn ("en" "es")`, ShEx `[@en @es]`), named `<predicate>_<tag>`: `label_en`,
+//!   `label_es`. Each is a `string` column, and the mapping gives its values the tag. A property of
+//!   `rdf:langString` that lists no language is refused, and so is a literal in a language its
+//!   shape does not list, as any triple with no place is. The languages are known only from the
+//!   shape, and a GraphAr column has one standard type: a column per language is the reading C++
+//!   opens and no reader needs the mapping to split. What would reverse it is the type in
+//!   [`crate::Object::LangString`]'s comment.
 //!
 //! A shape whose own node kind is blank node (`sh:nodeKind sh:BlankNode` on the node shape, ShEx
 //! `BNODE` beside its shape) is a type of blank nodes, and every other a type of IRIs; an edge's end
@@ -59,6 +66,9 @@ use crate::schema::{Cardinality, Column, EdgeType, Error, Object, Schema, Vertex
 pub(crate) enum Target {
     /// A column of these objects.
     Column(Object),
+    /// A column per language of language-tagged strings, the tags in lower case; none listed is
+    /// refused by the decoder.
+    Languages(Vec<String>),
     /// Values that validate against this shape.
     Shape(String),
 }
@@ -179,7 +189,7 @@ fn schema(shapes: &[Shape]) -> Schema {
         {
             let destination = match target {
                 Target::Shape(id) => by_shape(id),
-                Target::Column(_) => None,
+                Target::Column(_) | Target::Languages(_) => None,
             };
             match (destination, target) {
                 (Some(d), _) => {
@@ -205,24 +215,38 @@ fn schema(shapes: &[Shape]) -> Schema {
                 }
                 (None, target) => {
                     // A shape no IRI names is no type: its values are IRIs.
-                    let object = match target {
-                        Target::Column(object) => object.clone(),
-                        Target::Shape(_) => Object::Iri,
+                    let objects: Vec<(Object, String)> = match target {
+                        Target::Column(object) => vec![(object.clone(), local(predicate))],
+                        Target::Shape(_) => vec![(Object::Iri, local(predicate))],
+                        Target::Languages(tags) => {
+                            let mut tags = tags.clone();
+                            tags.sort();
+                            tags.dedup();
+                            tags.into_iter()
+                                .map(|tag| {
+                                    let name =
+                                        format!("{}_{}", local(predicate), tag.replace('-', "_"));
+                                    (Object::LangString(tag), name)
+                                })
+                                .collect()
+                        }
                     };
-                    // The same property stated twice is one column.
-                    if columns
-                        .iter()
-                        .any(|c| c.predicate == *predicate && c.object.kind() == object.kind())
-                    {
-                        continue;
+                    for (object, name) in objects {
+                        // The same property stated twice is one column.
+                        if columns
+                            .iter()
+                            .any(|c| c.predicate == *predicate && c.object.kind() == object.kind())
+                        {
+                            continue;
+                        }
+                        columns.push(Column {
+                            name: names.take(name),
+                            predicate: predicate.clone(),
+                            object,
+                            cardinality: *cardinality,
+                            min: *min,
+                        });
                     }
-                    columns.push(Column {
-                        name: names.take(local(predicate)),
-                        predicate: predicate.clone(),
-                        object,
-                        cardinality: *cardinality,
-                        min: *min,
-                    });
                 }
             }
         }

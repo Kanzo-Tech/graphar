@@ -68,7 +68,7 @@ export interface TableQuery {
  *
  * - `schema.nodes[i]` names `vertices[i]`: its label, and each property's column by `name` and its
  *   predicate by `iri`. The query answers `subject` — an IRI, or a blank node as `_:` and its label
- *   — and the columns, typed: a multi-valued property a list, a tagged text `STRUCT(value, lang)`,
+ *   — and the columns, typed: a multi-valued property a list, a tagged text `STRUCT(value, lang)` (its tag one the shape lists),
  *   an absent value `NULL`. One row a subject.
  * - `schema.edges[i]` names `edges[i]`: the source and destination types and the predicate. The
  *   query answers `(source, destination)`, the two subjects.
@@ -136,8 +136,10 @@ export function initWriter(wasm?: InitInput): Promise<unknown> {
 interface Column {
   readonly name: string;
   readonly predicate: string;
-  /** `iri`, `blank`, `langString`, or a literal's datatype IRI. */
+  /** `iri`, `blank`, or a literal's datatype IRI: `rdf:langString` for a tagged text. */
   readonly object: string;
+  /** A tagged text's language, the column's one, in lower case. */
+  readonly lang?: string | null;
   /** The GraphAr data type that holds it. */
   readonly storage: string;
   readonly set: boolean;
@@ -206,7 +208,6 @@ function item(e: string, type: string, storage: string, object: string): string 
     case 'int64':
       return `CAST(${e} AS BIGINT)`;
     case 'int32':
-    case 'year':
       return `CAST(${e} AS INTEGER)`;
     case 'bool':
       return `CAST(${e} AS BOOLEAN)`;
@@ -220,11 +221,6 @@ function item(e: string, type: string, storage: string, object: string): string 
       return `CAST(${e} AS DOUBLE)`;
     case 'float':
       return `CAST(${e} AS FLOAT)`;
-    case 'langString':
-      if (!type.startsWith('STRUCT')) {
-        throw new GraphArError('invalid', `a tagged text is a STRUCT(value, lang), and this column is ${type}`);
-      }
-      return `CASE WHEN ${e} IS NULL THEN NULL ELSE struct_pack(value := CAST(struct_extract(${e}, 'value') AS VARCHAR), lang := CAST(struct_extract(${e}, 'lang') AS VARCHAR)) END`;
     default:
       throw new GraphArError('unsupported', `GraphAr type \`${storage}\` is none this writer stores`);
   }
@@ -233,16 +229,36 @@ function item(e: string, type: string, storage: string, object: string): string 
 /** The member type of a list type, or `null` for a type that is not a list. */
 const member = (type: string): string | null => (type.endsWith('[]') ? type.slice(0, -2) : null);
 
+/** A tagged text's language, in lower case: the tag of `x`, a `STRUCT(value, lang)`. */
+const langOf = (x: string): string => `lower(CAST(struct_extract(${x}, 'lang') AS VARCHAR))`;
+
 /**
  * The column `column` of a vertex type, from the producer's column `e` of the engine's type `type`
  * (`null` when the producer writes none): its values as GraphAr stores them, a set's distinct and
  * sorted, refused when a subject has more than a single column holds or fewer than its shape
  * requires.
+ *
+ * A tagged text's column is one language's: the producer's `STRUCT(value, lang)` values of that
+ * language, their texts. `tags` are all the languages of the column's predicate, as the shape lists
+ * them: a value in another is refused, and the shape's minimum counts the values of all of them.
  */
-function cell(column: Column, e: string | null, type: string, at: string): string {
+function cell(column: Column, e: string | null, type: string, at: string, tags: readonly string[]): string {
   const inner = member(type);
   let value: string;
-  if (e === null) value = 'NULL';
+  let count: string | null = null;
+  let stray: string | null = null;
+  if (e !== null && column.lang) {
+    const of = inner ?? type;
+    if (!of.startsWith('STRUCT')) throw new GraphArError('invalid', `${at}: a tagged text is a STRUCT(value, lang), and this column is ${type}`);
+    const list = inner === null ? `CASE WHEN ${e} IS NULL THEN NULL ELSE [${e}] END` : e;
+    const mine = `list_transform(list_filter(${list}, lambda x: ${langOf('x')} = ${lit(column.lang)}), lambda x: CAST(struct_extract(x, 'value') AS VARCHAR))`;
+    const listed = tags.map(lit).join(', ');
+    stray = `coalesce(len(list_filter(${list}, lambda x: ${langOf('x')} NOT IN (${listed}))), 0) > 0`;
+    value = column.set
+      ? `list_sort(list_distinct(${mine}))`
+      : `CASE WHEN len(${mine}) > 1 THEN ${refuse(`${at} has at most one value`)} ELSE ${mine}[1] END`;
+    count = `coalesce(len(list_filter(${list}, lambda x: ${langOf('x')} IN (${listed}))), 0)`;
+  } else if (e === null) value = 'NULL';
   else if (column.set) {
     const list = inner === null ? `CASE WHEN ${e} IS NULL THEN NULL ELSE [${e}] END` : e;
     const of = inner ?? type;
@@ -250,9 +266,12 @@ function cell(column: Column, e: string | null, type: string, at: string): strin
   } else if (inner !== null) {
     value = `CASE WHEN len(${e}) > 1 THEN ${refuse(`${at} has at most one value`)} ELSE ${item(`${e}[1]`, inner, column.storage, column.object)} END`;
   } else value = item(e, type, column.storage, column.object);
-  if (column.min === 0) return value;
-  const n = column.set ? `coalesce(len(${value}), 0)` : `CAST(${value} IS NOT NULL AS BIGINT)`;
-  return `CASE WHEN ${n} < ${column.min} THEN ${KEY_ERROR(at, n, column.min)} ELSE ${value} END`;
+  if (column.min > 0) {
+    const n = count ?? (column.set ? `coalesce(len(${value}), 0)` : `CAST(${value} IS NOT NULL AS BIGINT)`);
+    value = `CASE WHEN ${n} < ${column.min} THEN ${KEY_ERROR(at, n, column.min)} ELSE ${value} END`;
+  }
+  // A language the shape does not list is refused first: the value has no place at all.
+  return stray === null ? value : `CASE WHEN ${stray} THEN ${refuse(`${at}: a tagged text in a language its shape does not list (${tags.join(', ')})`)} ELSE ${value} END`;
 }
 
 /** The refusal of a subject with `n` values of `at` and `min` required, naming the subject. */
@@ -364,7 +383,8 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
         const cells = v.columns.map((c) => {
           const from = columnOf(c.predicate);
           const e = from === null ? null : `t.${ident(from)}`;
-          return `${cell(c, e, from === null ? 'VARCHAR' : typeOf.get(from) ?? 'VARCHAR', `${v.label}.${c.name}`)} AS ${ident(c.name)}`;
+          const tags = v.columns.flatMap((x) => (x.predicate === c.predicate && x.lang ? [x.lang] : []));
+          return `${cell(c, e, from === null ? 'VARCHAR' : typeOf.get(from) ?? 'VARCHAR', `${v.label}.${c.name}`, tags)} AS ${ident(c.name)}`;
         });
         // The class its shape fixes: every subject has it, and no other `rdf:type`.
         let subject = stored(`t.subject`);

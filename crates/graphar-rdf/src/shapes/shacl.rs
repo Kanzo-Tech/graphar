@@ -10,7 +10,7 @@ use shacl::rdf::ShaclParser;
 use shacl::types::{NodeKind, Value};
 
 use super::{Property, Shape, Shapes, Syntax, Target};
-use crate::schema::{Cardinality, Error, Object};
+use crate::schema::{Cardinality, Error, Object, untagged};
 use crate::{RDF_LANG_STRING, RDF_TYPE};
 
 /// The shapes of a SHACL shapes graph written in Turtle.
@@ -72,6 +72,9 @@ fn shapes(schema: &ASTSchema) -> Result<Vec<Shape>, Error> {
                 let Some(target) = target(components) else {
                     continue;
                 };
+                if matches!(&target, Target::Languages(tags) if tags.is_empty()) {
+                    return Err(untagged(&format!("<{}>", label(id)), pred.as_str()));
+                }
                 let cardinality = if max == Some(1) {
                     Cardinality::Single
                 } else {
@@ -121,55 +124,73 @@ fn fixed(components: &[ASTComponent]) -> Option<String> {
     })
 }
 
-/// What a property shape's values are, by the first of `sh:datatype`, `sh:languageIn`,
+/// What a property shape's values are, by the first of `sh:datatype` (with the languages of
+/// `sh:languageIn` for `rdf:langString`), `sh:languageIn`,
 /// `sh:node`, a blank node by `sh:nodeKind sh:BlankNode`, and an IRI by `sh:class`,
 /// `sh:nodeKind sh:IRI`, `sh:hasValue` or `sh:in` of IRIs it has. `sh:class` is not a reference:
 /// it asks for a class triple, not a shape.
 fn target(components: &[ASTComponent]) -> Option<Target> {
     let find = |f: fn(&ASTComponent) -> Option<Target>| components.iter().find_map(f);
-    find(|c| match c {
-        ASTComponent::Datatype(dt) => {
-            let dt = dt.get_iri().ok()?;
-            Some(Target::Column(if dt.as_str() == RDF_LANG_STRING {
-                Object::LangString
-            } else {
-                Object::Literal(dt.as_str().to_owned())
-            }))
-        }
-        _ => None,
-    })
-    .or_else(|| {
-        find(|c| match c {
-            ASTComponent::LanguageIn(_) => Some(Target::Column(Object::LangString)),
-            _ => None,
-        })
-    })
-    .or_else(|| {
-        find(|c| match c {
-            ASTComponent::Node(shape) => Some(Target::Shape(label(shape))),
-            _ => None,
-        })
-    })
-    .or_else(|| {
-        find(|c| match c {
-            ASTComponent::NodeKind(NodeKind::BNode) => Some(Target::Column(Object::BlankNode)),
-            _ => None,
-        })
-    })
-    .or_else(|| {
-        find(|c| match c {
-            ASTComponent::Class(Node::Iri(_)) | ASTComponent::NodeKind(NodeKind::Iri) => {
-                Some(Target::Column(Object::Iri))
-            }
-            ASTComponent::HasValue(Value::Iri(_)) => Some(Target::Column(Object::Iri)),
-            ASTComponent::In(values)
-                if !values.is_empty() && values.iter().all(|v| matches!(v, Value::Iri(_))) =>
-            {
-                Some(Target::Column(Object::Iri))
+    components
+        .iter()
+        .find_map(|c| match c {
+            ASTComponent::Datatype(dt) => {
+                let dt = dt.get_iri().ok()?;
+                Some(if dt.as_str() == RDF_LANG_STRING {
+                    Target::Languages(languages(components))
+                } else {
+                    Target::Column(Object::Literal(dt.as_str().to_owned()))
+                })
             }
             _ => None,
         })
-    })
+        .or_else(|| {
+            components
+                .iter()
+                .any(|c| matches!(c, ASTComponent::LanguageIn(_)))
+                .then(|| Target::Languages(languages(components)))
+        })
+        .or_else(|| {
+            find(|c| match c {
+                ASTComponent::Node(shape) => Some(Target::Shape(label(shape))),
+                _ => None,
+            })
+        })
+        .or_else(|| {
+            find(|c| match c {
+                ASTComponent::NodeKind(NodeKind::BNode) => Some(Target::Column(Object::BlankNode)),
+                _ => None,
+            })
+        })
+        .or_else(|| {
+            find(|c| match c {
+                ASTComponent::Class(Node::Iri(_)) | ASTComponent::NodeKind(NodeKind::Iri) => {
+                    Some(Target::Column(Object::Iri))
+                }
+                ASTComponent::HasValue(Value::Iri(_)) => Some(Target::Column(Object::Iri)),
+                ASTComponent::In(values)
+                    if !values.is_empty() && values.iter().all(|v| matches!(v, Value::Iri(_))) =>
+                {
+                    Some(Target::Column(Object::Iri))
+                }
+                _ => None,
+            })
+        })
+}
+
+/// The languages `sh:languageIn` lists, in lower case; none when it is absent.
+fn languages(components: &[ASTComponent]) -> Vec<String> {
+    components
+        .iter()
+        .find_map(|c| match c {
+            ASTComponent::LanguageIn(tags) => Some(
+                tags.iter()
+                    .map(|t| t.as_str().to_ascii_lowercase())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// A shape's IRI, or a blank node's `_:label`.

@@ -5,7 +5,7 @@ vertices:
 edges:
   - Person_knows_Person.edge.yml
   - Person_worksFor_Organization.edge.yml
-version: gar/v1 (langString,year)
+version: gar/v1
 extra_info:
   - key: mapping
     value: mapping.ttl

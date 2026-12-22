@@ -109,7 +109,7 @@ export interface Property<T extends DataType = DataType> extends Typed<T> {
   readonly type: string;
   /**
    * What the column holds, in GraphAr's words: never read from {@link Property.type}, which is only
-   * how the engine stores it (a `year` is an `INTEGER`). A list's is its members'.
+   * how the engine stores it. A list's is its members'.
    */
   readonly dataType: T;
   readonly primary: boolean;
@@ -123,18 +123,17 @@ export interface Property<T extends DataType = DataType> extends Typed<T> {
 /** The numbers: GraphAr's integers and IEEE 754 floats. */
 export const NUMERIC = ['int32', 'int64', 'float', 'double'] as const;
 /**
- * The times, each its own grain: a `date` is a day, a `timestamp` an instant in milliseconds, a
- * `time` a time of day, and a `year` (user-defined, an `xsd:gYear`) a year.
+ * The times, each its own grain: a `date` is a day, a `timestamp` an instant in milliseconds, and a
+ * `time` a time of day.
  */
-export const TEMPORAL = ['date', 'timestamp', 'time', 'year'] as const;
-/** The texts: a `string`, and a `langString` (user-defined, an `rdf:langString`), a text and its language. */
-export const TEXTUAL = ['string', 'langString'] as const;
+export const TEMPORAL = ['date', 'timestamp', 'time'] as const;
+/** The texts. */
+export const TEXTUAL = ['string'] as const;
 
 /**
- * **A property's data type, closed**, by family. The specification's own (format.md, *Property Data
- * Types*), and the user-defined types the writer declares through the version (`gar/v1
- * (langString,year)`), each in the family it belongs to. `unknown` is a user-defined type this
- * library does not define: GraphAr gives it no meaning, so neither does a reader.
+ * **A property's data type, closed**, by family: the specification's own (format.md, *Property Data
+ * Types*). `unknown` is a user-defined type a graph's version declares (`gar/v1 (name)`): GraphAr
+ * gives it no meaning, so neither does a reader. The writers here declare none.
  *
  * A union and not a `string`, so that a part takes the family it can draw (`Property<Temporal>`)
  * and a `switch` over a family is exhaustive: a type added here fails to compile wherever it is not

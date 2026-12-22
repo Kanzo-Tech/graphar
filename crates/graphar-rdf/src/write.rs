@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
     BooleanBuilder, Date32Builder, Float32Builder, Float64Builder, Int32Builder, Int64Builder,
-    ListBuilder, StringBuilder, StructBuilder, TimestampMillisecondBuilder,
+    ListBuilder, StringBuilder, TimestampMillisecondBuilder,
 };
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as Arrow, Field, TimeUnit};
@@ -23,13 +23,10 @@ use parquet::basic::Encoding;
 use parquet::file::properties::WriterProperties;
 use parquet::schema::types::ColumnPath;
 
-use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage, user_types};
+use crate::schema::{Cardinality, Column, Error, Object, Schema, Storage};
 use crate::shapes::Shapes;
 use crate::term::{Value, node, parse};
-use crate::{
-    MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, RDF_LANG_STRING, RDF_TYPE, SHAPES_KEY, SUBJECT, plan,
-    rml,
-};
+use crate::{MAPPING_BASE, MAPPING_FILE, MAPPING_KEY, RDF_TYPE, SHAPES_KEY, SUBJECT, plan, rml};
 
 /// How [`write()`] writes.
 #[derive(Clone, Debug)]
@@ -353,7 +350,7 @@ impl<'a> Sink<'a> {
             info,
             writer: Writer {
                 props: index_encoding(options.props.clone()),
-                user_types: user_types(),
+                user_types: graphar_parquet::UserTypes::new(),
             },
             chunk_size: options.chunk_size,
             places: HashMap::new(),
@@ -562,14 +559,23 @@ impl<'a> Sink<'a> {
             ));
         }
         for (column, cell) in vertex.columns.iter().zip(cells) {
-            if cell.len() < column.min as usize {
+            // A predicate's languages are counted together: the shape's minimum is of its values.
+            let has = match &column.object {
+                Object::LangString(_) => vertex
+                    .columns
+                    .iter()
+                    .zip(cells)
+                    .filter(|(c, _)| {
+                        c.predicate == column.predicate && matches!(c.object, Object::LangString(_))
+                    })
+                    .map(|(_, cell)| cell.len())
+                    .sum(),
+                _ => cell.len(),
+            };
+            if has < column.min as usize {
                 return Err(missing(
                     &column.predicate,
-                    fewer(
-                        format!("{}.{}", vertex.label, column.name),
-                        cell.len(),
-                        column.min,
-                    ),
+                    fewer(format!("{}.{}", vertex.label, column.name), has, column.min),
                 ));
             }
         }
@@ -757,12 +763,12 @@ fn value(column: &Column, object: &Term) -> Option<Value> {
         {
             parse(column.storage(), l.value())
         }
-        (Object::LangString, Term::Literal(l)) => l
-            .language()
-            .map(|tag| Value::Text(format!("{tag}@{}", l.value()))),
-        (Object::Literal(dt), Term::Literal(l)) if dt == RDF_LANG_STRING => l
-            .language()
-            .map(|tag| Value::Text(format!("{tag}@{}", l.value()))),
+        // oxrdf keeps a tag in lower case, as the column's is.
+        (Object::LangString(tag), Term::Literal(l))
+            if l.language().is_some_and(|t| t.eq_ignore_ascii_case(tag)) =>
+        {
+            Some(Value::Text(l.value().to_owned()))
+        }
         _ => None,
     }
 }
@@ -814,14 +820,13 @@ fn arrow_type(storage: Storage) -> Arrow {
     match storage {
         Storage::String => Arrow::Utf8,
         Storage::Int64 => Arrow::Int64,
-        Storage::Int32 | Storage::Year => Arrow::Int32,
+        Storage::Int32 => Arrow::Int32,
         Storage::Bool => Arrow::Boolean,
         Storage::Date => Arrow::Date32,
         // Without a zone, as C++ writes a `timestamp`: the instant is UTC's, the column's milliseconds.
         Storage::Timestamp => Arrow::Timestamp(TimeUnit::Millisecond, None),
         Storage::Double => Arrow::Float64,
         Storage::Float => Arrow::Float32,
-        Storage::LangString => crate::schema::lang_string_type(),
     }
 }
 
@@ -835,25 +840,18 @@ enum Builder {
     Timestamp(TimestampMillisecondBuilder),
     Double(Float64Builder),
     Float(Float32Builder),
-    Lang(StructBuilder),
 }
 
 fn builder(storage: Storage) -> Builder {
     match storage {
         Storage::String => Builder::String(StringBuilder::new()),
         Storage::Int64 => Builder::Int64(Int64Builder::new()),
-        Storage::Int32 | Storage::Year => Builder::Int32(Int32Builder::new()),
+        Storage::Int32 => Builder::Int32(Int32Builder::new()),
         Storage::Bool => Builder::Bool(BooleanBuilder::new()),
         Storage::Date => Builder::Date(Date32Builder::new()),
         Storage::Timestamp => Builder::Timestamp(TimestampMillisecondBuilder::new()),
         Storage::Double => Builder::Double(Float64Builder::new()),
         Storage::Float => Builder::Float(Float32Builder::new()),
-        Storage::LangString => {
-            let Arrow::Struct(fields) = crate::schema::lang_string_type() else {
-                unreachable!("a struct")
-            };
-            Builder::Lang(StructBuilder::from_fields(fields, 0))
-        }
     }
 }
 
@@ -889,7 +887,6 @@ impl Builder {
             Self::Timestamp(b) => b,
             Self::Double(b) => b,
             Self::Float(b) => b,
-            Self::Lang(b) => b,
         }
     }
     fn inner_mut(&mut self) -> &mut dyn arrow_array::builder::ArrayBuilder {
@@ -902,7 +899,6 @@ impl Builder {
             Self::Timestamp(b) => b,
             Self::Double(b) => b,
             Self::Float(b) => b,
-            Self::Lang(b) => b,
         }
     }
 
@@ -912,7 +908,7 @@ impl Builder {
             (Self::String(b), _) => b.append_null(),
             (Self::Int64(b), Some(Value::Int64(i))) => b.append_value(*i),
             (Self::Int64(b), _) => b.append_null(),
-            (Self::Int32(b), Some(Value::Int32(i) | Value::Year(i))) => b.append_value(*i),
+            (Self::Int32(b), Some(Value::Int32(i))) => b.append_value(*i),
             (Self::Int32(b), _) => b.append_null(),
             (Self::Bool(b), Some(Value::Bool(v))) => b.append_value(*v),
             (Self::Bool(b), _) => b.append_null(),
@@ -924,20 +920,6 @@ impl Builder {
             (Self::Double(b), _) => b.append_null(),
             (Self::Float(b), Some(Value::Float(v))) => b.append_value(*v),
             (Self::Float(b), _) => b.append_null(),
-            (Self::Lang(b), value) => {
-                // A tagged value is held as `tag@form` until here: the tag has no `@`.
-                let (tag, form) = match value {
-                    Some(Value::Text(t)) => t.split_once('@').map_or(("", ""), |(t, f)| (t, f)),
-                    _ => ("", ""),
-                };
-                b.field_builder::<StringBuilder>(0)
-                    .expect("value")
-                    .append_value(form);
-                b.field_builder::<StringBuilder>(1)
-                    .expect("lang")
-                    .append_value(tag);
-                b.append(value.is_some());
-            }
         }
     }
 }

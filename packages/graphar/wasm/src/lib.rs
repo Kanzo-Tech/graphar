@@ -5,7 +5,7 @@
 //! layout stays [`graphar_rdf::layout`]'s, the one the Rust writer puts too.
 
 use graphar_rdf::shapes::{Shapes, shacl, shex};
-use graphar_rdf::{Cardinality, Object, Storage, layout as rdf_layout};
+use graphar_rdf::{Cardinality, Object, RDF_LANG_STRING, Storage, layout as rdf_layout};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -43,8 +43,12 @@ pub fn layout(syntax: &str, shapes: &str, name: &str, chunk_size: f64) -> Result
                         "object": match &c.object {
                             Object::Iri => "iri",
                             Object::BlankNode => "blank",
-                            Object::LangString => "langString",
+                            Object::LangString(_) => RDF_LANG_STRING,
                             Object::Literal(datatype) => datatype.as_str(),
+                        },
+                        "lang": match &c.object {
+                            Object::LangString(tag) => Some(tag.as_str()),
+                            _ => None,
                         },
                         "storage": storage(c.storage()),
                         "set": c.cardinality == Cardinality::Set,
@@ -92,8 +96,6 @@ fn storage(storage: Storage) -> &'static str {
         Storage::Timestamp => "timestamp",
         Storage::Double => "double",
         Storage::Float => "float",
-        Storage::LangString => "langString",
-        Storage::Year => "year",
     }
 }
 

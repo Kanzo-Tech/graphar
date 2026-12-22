@@ -83,7 +83,7 @@ describe.each([
       [{ object: literal('1.8E0', namedNode(`${XSD}double`)) }, (l) => l.endsWith(` "1.8E0"^^<${XSD}double>`)],
       // An instant is matched by its value: bob's `10:00:00.250+02:00` is `08:00:00.25Z`.
       [{ object: literal('2021-06-15T08:00:00.25Z', namedNode(`${XSD}dateTimeStamp`)) }, (l) => l.endsWith(` "2021-06-15T08:00:00.25Z"^^<${XSD}dateTimeStamp>`)],
-      // A year is matched by its value: dave's, stored as the number 999, is `0999`.
+      // A year is its lexical form: dave's `0999`, and no `999`.
       [{ object: literal('0999', namedNode(`${XSD}gYear`)) }, (l) => l.endsWith(` "0999"^^<${XSD}gYear>`)],
       [{ object: literal('999', namedNode(`${XSD}gYear`)) }, () => false],
       [{ predicate: ex('nothing') }, () => false],
@@ -107,28 +107,30 @@ describe.each([
     ]);
     const person = r.vertexTypes.find((v) => v.type === 'Person')!;
     const p = (name: string) => {
-      const { iri, termType, datatype } = person.properties.find((x) => x.name === name)!;
-      return { iri, termType, datatype };
+      const { iri, termType, datatype, language } = person.properties.find((x) => x.name === name)!;
+      return { iri, termType, datatype, ...(language === undefined ? {} : { language }) };
     };
     expect(p('subject')).toEqual({ iri: undefined, termType: 'IRI', datatype: undefined });
     expect(p('name')).toEqual({ iri: 'http://xmlns.com/foaf/0.1/name', termType: 'Literal', datatype: `${XSD}string` });
     expect(p('name_2')).toEqual({ iri: 'https://schema.org/name', termType: 'Literal', datatype: `${XSD}string` });
     expect(p('age')).toEqual({ iri: 'https://example.org/age', termType: 'Literal', datatype: `${XSD}integer` });
     expect(p('graduated')).toEqual({ iri: 'https://example.org/graduated', termType: 'Literal', datatype: `${XSD}gYear` });
-    // The column says it is a year in GraphAr's words, the user-defined `year`, stored as a number.
+    // A year is a `string` in GraphAr's words: GraphAr has no year, and the mapping says what it is.
     const graduated = person.properties.find((x) => x.name === 'graduated')!;
-    expect([graduated.dataType, graduated.type]).toEqual(['year', 'INTEGER']);
-    // Each family by its guard, the year a time, whatever the engine stores it as.
+    expect([graduated.dataType, graduated.type]).toEqual(['string', 'VARCHAR']);
+    // Each family by its guard.
     const by = (guard: (p: Property) => boolean) => person.properties.filter(guard).map((x) => x.name).sort();
-    expect(by(isTemporal)).toEqual(['born', 'graduated', 'joined']);
+    expect(by(isTemporal)).toEqual(['born', 'joined']);
     expect(by(isNumeric)).toEqual(['age', 'height']);
     expect(p('homepage')).toEqual({ iri: 'https://example.org/homepage', termType: 'IRI', datatype: undefined });
-    // A set and a single tagged string each have their own triples map, matched by its name.
-    expect(p('nick')).toEqual({
-      iri: 'https://example.org/nick', termType: 'Literal', datatype: 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString',
-    });
+    // A tagged string is a column per language, the tag the mapping's: a set has its own triples
+    // map, matched by its name, and a single one is its type's.
+    const LANG_STRING = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#langString';
+    for (const language of ['en', 'es']) {
+      expect(p(`nick_${language}`)).toEqual({ iri: 'https://example.org/nick', termType: 'Literal', datatype: LANG_STRING, language });
+    }
     expect(p('tag')).toEqual({ iri: 'https://example.org/tag', termType: 'Literal', datatype: `${XSD}string` });
-    expect(p('motto').datatype).toBe('http://www.w3.org/1999/02/22-rdf-syntax-ns#langString');
+    expect(p('motto_en')).toEqual({ iri: 'https://example.org/motto', termType: 'Literal', datatype: LANG_STRING, language: 'en' });
     expect(r.edgeTypes.map((t) => [t.name, t.iri])).toEqual([
       ['Person_knows_Person', 'https://example.org/knows'],
       ['Person_worksFor_Organization', 'https://example.org/worksFor'],
@@ -151,7 +153,7 @@ describe.each([
     // The untagged one, else `en`.
     expect([person.label, person.description]).toEqual(['Person', 'Someone the graph knows of.']);
     expect(label('name')).toEqual({ label: 'name', description: 'What the person is called.' });
-    expect(label('nick')).toEqual({ label: 'nickname', description: undefined });
+    expect(label('nick_en')).toEqual({ label: 'nickname', description: undefined });
     expect(label('age')).toEqual({ label: undefined, description: undefined });
     expect(knows.label).toBe('knows');
     expect([organization.label, organization.description]).toEqual([undefined, undefined]);
@@ -184,7 +186,7 @@ describe('rdf and the mapping', async () => {
     ['a graph map', (t: string) => t.replace('_:b2 rml:reference "subject" ;', '_:b2 rml:reference "subject" ; rml:graphMap [ rml:constant <urn:g> ] ;'), 'unsupported'],
     ['a template', (t: string) => t.replace('rml:reference "founded"', 'rml:template "{founded}"'), 'unsupported'],
     ['a triple outside the maps', (t: string) => `${t}\n<urn:a> <urn:b> <urn:c> .\n`, 'unsupported'],
-    ['a map of no type', (t: string) => t.replace('<#Organization/name>', '<#Nothing/name>'), 'invalid'],
+    ['a map of no type', (t: string) => t.replace('<#Person/tag>', '<#Nothing/tag>'), 'invalid'],
     ['Turtle that is not', (t: string) => `${t} <`, 'unparseable'],
   ])('a mapping with %s', async (_, edit, code) => {
     // Each edit changes the mapping: one that matched nothing would test the mapping as written.

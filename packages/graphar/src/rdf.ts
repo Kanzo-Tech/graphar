@@ -103,10 +103,12 @@ export interface RdfProperty extends Property, Labelled {
   readonly iri?: string;
   readonly termType: TermType;
   /**
-   * A literal's datatype: `rdf:langString` for a language-tagged string, whose tag each value
-   * carries (the column's `lang` field).
+   * A literal's datatype: `rdf:langString` for a language-tagged string, whose tag is
+   * {@link language}.
    */
   readonly datatype?: string;
+  /** A language-tagged string's tag, the column's (`rml:language`): a column holds one language. */
+  readonly language?: string;
 }
 
 /** What a term map makes: `rml:IRI`, `rml:BlankNode` or `rml:Literal`. */
@@ -121,10 +123,6 @@ const XSD_STRING = 'http://www.w3.org/2001/XMLSchema#string';
 const FLOATING = new Set(['http://www.w3.org/2001/XMLSchema#double', 'http://www.w3.org/2001/XMLSchema#float']);
 /** The datatype graphar-rdf stores as `timestamp`: an instant, in UTC milliseconds. */
 const XSD_DATE_TIME_STAMP = 'http://www.w3.org/2001/XMLSchema#dateTimeStamp';
-/** The datatype graphar-rdf stores as the user-defined `year`, an `int32`: a year, signed. */
-const XSD_G_YEAR = 'http://www.w3.org/2001/XMLSchema#gYear';
-/** An `xsd:gYear` lexical form with no time zone: what graphar-rdf stores as a `year`. */
-const G_YEAR = /^-?(?:\d{4}|[1-9]\d{4,})$/;
 /** An `xsd:dateTimeStamp` lexical form: a date-time with its time zone, which it requires. */
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const DCT_CONFORMS_TO = 'http://purl.org/dc/terms/conformsTo';
@@ -141,7 +139,7 @@ interface ObjectMap {
   readonly reference: string;
   readonly termType: TermType;
   readonly datatype?: string;
-  /** The column of the language tag. */
+  /** The language tag of every value, a constant (`rml:language`), in lower case. */
   readonly language?: string;
 }
 
@@ -257,15 +255,14 @@ function triplesMaps(text: string): TriplesMap[] {
       const p = fields(pom, `${at} predicate-object map`, [`${RML}predicate`, `${RML}objectMap`]);
       const predicate = iri(one(p, `${RML}predicate`, at), `${at} predicate`);
       const where = `${at} object map of <${predicate}>`;
-      const om = fields(one(p, `${RML}objectMap`, at), where, [`${RML}reference`, `${RML}termType`, `${RML}datatype`, `${RML}languageMap`]);
+      const om = fields(one(p, `${RML}objectMap`, at), where, [`${RML}reference`, `${RML}termType`, `${RML}datatype`, `${RML}language`]);
       const datatype = optional(om, `${RML}datatype`, where);
-      const languageMap = optional(om, `${RML}languageMap`, where);
+      const tag = optional(om, `${RML}language`, where);
       // RML-Core: an object map with a reference makes a literal unless its term type says otherwise.
       const type = termType(optional(om, `${RML}termType`, where), where) ?? 'Literal';
-      if (type !== 'Literal' && (datatype !== undefined || languageMap !== undefined)) throw invalid(`${where}: a node with a datatype or a language`);
-      if (datatype !== undefined && languageMap !== undefined) throw invalid(`${where}: a datatype and a language`);
-      const language =
-        languageMap === undefined ? undefined : reference(one(fields(languageMap, `${where} language map`, [`${RML}reference`]), `${RML}reference`, where), where);
+      if (type !== 'Literal' && (datatype !== undefined || tag !== undefined)) throw invalid(`${where}: a node with a datatype or a language`);
+      if (datatype !== undefined && tag !== undefined) throw invalid(`${where}: a datatype and a language`);
+      const language = tag === undefined ? undefined : literal(tag, `${where} language`).toLowerCase();
       return {
         predicate,
         reference: reference(one(om, `${RML}reference`, where), where),
@@ -472,6 +469,7 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
         iri: object.predicate,
         termType: object.termType,
         ...(datatype === undefined ? {} : { datatype }),
+        ...(object.language === undefined ? {} : { language: object.language }),
         ...(shape === undefined ? {} : labels.property(shape, object.predicate)),
       };
     });
@@ -525,34 +523,27 @@ function readingOf(graph: Graph, maps: readonly TriplesMap[], labels: Labels, ma
         // `2021-06-15T08:00:00.25Z`, which no engine cast writes.
         const instant = datatype === XSD_DATE_TIME_STAMP;
         const fraction = `millisecond(${column}) % 1000`;
-        // An `xsd:gYear` column is the year as its integer: its text is at least four digits, signed.
-        const year = datatype === XSD_G_YEAR;
-        const digits = `CAST(abs(${column}) AS VARCHAR)`;
         const value = floating
           ? `CASE WHEN isnan(${column}) THEN 'NaN' WHEN isinf(${column}) THEN CASE WHEN ${column} > 0 THEN 'INF' ELSE '-INF' END ELSE ${text(column)} END`
           : instant
             ? `strftime(${column}, '%Y-%m-%dT%H:%M:%S') || CASE WHEN ${fraction} = 0 THEN '' ELSE rtrim('.' || lpad(CAST(${fraction} AS VARCHAR), 3, '0'), '0') END || 'Z'`
-            : year
-              ? `CASE WHEN ${column} < 0 THEN '-' ELSE '' END || CASE WHEN abs(${column}) < 1000 THEN lpad(${digits}, 4, '0') ELSE ${digits} END`
-              : node(column, o.termType);
-        const tag = o.language === undefined ? NULL : text(`q.${o.language}`);
-        const filters = [...where, `q.${o.reference} IS NOT NULL`, ...(o.language === undefined ? [] : [`q.${o.language} IS NOT NULL`])];
+            : node(column, o.termType);
+        const tag = o.language === undefined ? NULL : lit(o.language);
+        const filters = [...where, `q.${o.reference} IS NOT NULL`];
         if (object !== undefined) {
           if (object.termType === 'NamedNode') {
             if (o.termType !== 'IRI') continue;
           } else {
             if (o.termType !== 'Literal' || object.datatype.value !== datatype) continue;
-            if (o.language !== undefined) filters.push(`lower(${tag}) = ${lit(object.language.toLowerCase())}`);
+            if (o.language !== undefined && object.language.toLowerCase() !== o.language) continue;
           }
-          // A number, an instant or a year is matched by its value, which every lexical form of it spells.
+          // A number or an instant is matched by its value, which every lexical form of it spells.
           filters.push(
             floating
               ? `${column} = TRY_CAST(${lit(object.value)} AS DOUBLE)`
               : instant
                 ? DATE_TIME.test(object.value) ? `epoch_ms(${column}) = ${Date.parse(object.value)}` : 'false'
-                : year
-                  ? G_YEAR.test(object.value) ? `${column} = ${Number(object.value)}` : 'false'
-                  : `${value} = ${lit(object.value)}`,
+                : `${value} = ${lit(object.value)}`,
           );
         }
         selects.push(

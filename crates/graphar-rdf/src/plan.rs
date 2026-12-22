@@ -10,8 +10,8 @@
 //! `Display` writes every branch out.
 //!
 //! **One extension function is not the algebra's.** It leaves language tags out (its footnote 3);
-//! [`Expr::LangLiteral`] is `toLangLiteral(value, lang)`, a language-tagged literal of two
-//! attributes, which RML-Core writes as `rml:languageMap`.
+//! [`Expr::LangLiteral`] is `toLangLiteral(a, tag)`, a language-tagged literal of an attribute and
+//! a constant tag, which RML-Core writes as `rml:language`.
 //!
 //! **A source is a relation over the tables, named as SQL:2008 renders it.** Every identifier is
 //! delimited and every query standard SQL — `unnest` is the feature S091 — because three
@@ -22,8 +22,8 @@
 
 use std::fmt;
 
-use crate::schema::{Cardinality, Error, Object, Schema, Storage};
-use crate::{RDF_LANG_STRING, RDF_TYPE, SUBJECT, XSD_STRING};
+use crate::schema::{Cardinality, Error, Object, Schema};
+use crate::{RDF_TYPE, SUBJECT, XSD_STRING};
 
 /// The plan of a schema: a union of [`Map`]s.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,18 +61,8 @@ pub enum Source {
         /// The vertex type.
         table: String,
     },
-    /// The elements of a set column, a row each: `subject`, and `value` — or `value` and `lang`
-    /// for language-tagged strings.
+    /// The elements of a set column, a row each: `subject` and `value`.
     Unnest {
-        /// The vertex type.
-        table: String,
-        /// The column.
-        column: String,
-        /// Whether its elements are language-tagged strings.
-        tagged: bool,
-    },
-    /// A single-valued language-tagged column's two fields: `subject`, `value`, `lang`.
-    Fields {
         /// The vertex type.
         table: String,
         /// The column.
@@ -104,11 +94,11 @@ pub enum Expr {
         /// The datatype, other than `xsd:string`.
         datatype: Option<String>,
     },
-    /// `toLangLiteral(value, lang)`, the extension the module comment names.
+    /// `toLangLiteral(a, tag)`, the extension the module comment names.
     LangLiteral {
         /// The attribute of the lexical form.
-        value: String,
-        /// The attribute of the language tag.
+        attribute: String,
+        /// The language tag, a constant.
         lang: String,
     },
 }
@@ -118,15 +108,17 @@ impl Expr {
     #[must_use]
     pub fn attributes(&self) -> Vec<&str> {
         match self {
-            Self::Iri(a) | Self::BlankNode(a) | Self::Literal { attribute: a, .. } => vec![a],
-            Self::LangLiteral { value, lang } => vec![value, lang],
+            Self::Iri(a)
+            | Self::BlankNode(a)
+            | Self::Literal { attribute: a, .. }
+            | Self::LangLiteral { attribute: a, .. } => vec![a],
         }
     }
 }
 
 /// The plan of `schema`: per vertex type a map over its table, with its class, its shape and its
-/// single-valued columns (no map when it has none of the three); per set or single
-/// language-tagged column a map over its elements or its fields; per edge type a map over its join.
+/// single-valued columns (no map when it has none of the three); per set column a map over its
+/// elements; per edge type a map over its join.
 ///
 /// # Errors
 /// What [`Schema::check`] refuses.
@@ -142,7 +134,7 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
         let scalars: Vec<(String, Expr)> = v
             .columns
             .iter()
-            .filter(|c| c.cardinality == Cardinality::Single && c.storage() != Storage::LangString)
+            .filter(|c| c.cardinality == Cardinality::Single)
             .map(|c| (c.predicate.clone(), object(&c.object, &c.name)))
             .collect();
         if v.class.is_some() || v.shape.is_some() || !scalars.is_empty() {
@@ -157,24 +149,18 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
                 objects: scalars,
             });
         }
-        for c in &v.columns {
-            let tagged = c.storage() == Storage::LangString;
-            let source = match c.cardinality {
-                Cardinality::Set => Source::Unnest {
-                    table: v.label.clone(),
-                    column: c.name.clone(),
-                    tagged,
-                },
-                Cardinality::Single if tagged => Source::Fields {
-                    table: v.label.clone(),
-                    column: c.name.clone(),
-                },
-                Cardinality::Single => continue,
-            };
+        for c in v
+            .columns
+            .iter()
+            .filter(|c| c.cardinality == Cardinality::Set)
+        {
             maps.push(Map {
                 name: format!("{}/{}", v.label, c.name),
                 shape: None,
-                source,
+                source: Source::Unnest {
+                    table: v.label.clone(),
+                    column: c.name.clone(),
+                },
                 subject: subject(&v.label, SUBJECT),
                 classes: Vec::new(),
                 objects: vec![(c.predicate.clone(), object(&c.object, "value"))],
@@ -200,15 +186,13 @@ pub fn plan(schema: &Schema) -> Result<Plan, Error> {
 
 /// The expression of a column's values, read from `attribute`.
 fn object(kind: &Object, attribute: &str) -> Expr {
-    let tagged = || Expr::LangLiteral {
-        value: attribute.to_owned(),
-        lang: "lang".to_owned(),
-    };
     match kind {
         Object::Iri => Expr::Iri(attribute.to_owned()),
         Object::BlankNode => Expr::BlankNode(attribute.to_owned()),
-        Object::LangString => tagged(),
-        Object::Literal(dt) if dt == RDF_LANG_STRING => tagged(),
+        Object::LangString(tag) => Expr::LangLiteral {
+            attribute: attribute.to_owned(),
+            lang: tag.clone(),
+        },
         // A simple literal is `xsd:string` (RDF 1.1), and a column's natural datatype for text.
         Object::Literal(dt) => Expr::Literal {
             attribute: attribute.to_owned(),
@@ -223,30 +207,10 @@ impl Source {
     pub fn sql(&self) -> String {
         match self {
             Self::Table { table } => quoted(table),
-            Self::Unnest {
-                table,
-                column,
-                tagged: true,
-            } => format!(
-                "SELECT t.\"{SUBJECT}\", (t.n).\"value\" AS \"value\", (t.n).\"lang\" AS \"lang\" \
-                 FROM (SELECT \"{SUBJECT}\", unnest({}) AS n FROM {}) AS t",
-                quoted(column),
-                quoted(table)
-            ),
-            Self::Unnest {
-                table,
-                column,
-                tagged: false,
-            } => format!(
+            Self::Unnest { table, column } => format!(
                 "SELECT \"{SUBJECT}\", unnest({}) AS \"value\" FROM {}",
                 quoted(column),
                 quoted(table)
-            ),
-            Self::Fields { table, column } => format!(
-                "SELECT \"{SUBJECT}\", ({c}).\"value\" AS \"value\", ({c}).\"lang\" AS \"lang\" \
-                 FROM {t}",
-                c = quoted(column),
-                t = quoted(table)
             ),
             Self::Edge {
                 edge,
@@ -280,7 +244,9 @@ impl fmt::Display for Expr {
                 attribute,
                 datatype: Some(dt),
             } => write!(f, "toLiteral({attribute}, <{dt}>)"),
-            Self::LangLiteral { value, lang } => write!(f, "toLangLiteral({value}, {lang})"),
+            Self::LangLiteral { attribute, lang } => {
+                write!(f, "toLangLiteral({attribute}, \"{lang}\")")
+            }
         }
     }
 }

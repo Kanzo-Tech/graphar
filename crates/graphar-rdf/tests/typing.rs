@@ -33,11 +33,11 @@ const SHEX: &str = "PREFIX ex: <http://ex.org/>
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 <http://ex.org/shapes/Character> CLOSED {
-  a [ex:Character] ; ex:name rdf:langString + ; ex:age xsd:integer ? ;
+  a [ex:Character] ; ex:name [@en @es] + ; ex:age xsd:integer ? ;
   ex:rides @<http://ex.org/shapes/Mount> ?
 }
 <http://ex.org/shapes/Mount> CLOSED {
-  a [ex:Mount] ; ex:name rdf:langString + ; ex:species xsd:string
+  a [ex:Mount] ; ex:name [@en @es] + ; ex:species xsd:string
 }";
 
 /// The same shapes in SHACL.
@@ -47,12 +47,12 @@ const SHACL: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 <http://ex.org/shapes/Character> a sh:NodeShape ; sh:closed true ;
   sh:property [ sh:path rdf:type ; sh:hasValue ex:Character ; sh:maxCount 1 ] ;
-  sh:property [ sh:path ex:name ; sh:datatype rdf:langString ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:name ; sh:datatype rdf:langString ; sh:languageIn ( \"en\" \"es\" ) ; sh:minCount 1 ] ;
   sh:property [ sh:path ex:age ; sh:datatype xsd:integer ; sh:maxCount 1 ] ;
   sh:property [ sh:path ex:rides ; sh:node <http://ex.org/shapes/Mount> ; sh:maxCount 1 ] .
 <http://ex.org/shapes/Mount> a sh:NodeShape ; sh:closed true ;
   sh:property [ sh:path rdf:type ; sh:hasValue ex:Mount ; sh:maxCount 1 ] ;
-  sh:property [ sh:path ex:name ; sh:datatype rdf:langString ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:name ; sh:datatype rdf:langString ; sh:languageIn ( \"en\" \"es\" ) ; sh:minCount 1 ] ;
   sh:property [ sh:path ex:species ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] .";
 
 fn turtle(body: &str) -> Vec<Triple> {
@@ -138,7 +138,7 @@ fn an_assumed_subject_without_what_its_shape_requires_is_refused() {
         );
         result.unwrap_or_else(|e| panic!("{name}: {e}"));
         for (change, predicate) in [
-            // A Character with no name: `ex:name rdf:langString +`, `sh:minCount 1`.
+            // A Character with no name: `ex:name [@en @es] +`, `sh:minCount 1`.
             (
                 (
                     r#"ex:sancho a ex:Character ; ex:name "Sancho Panza"@es, "Sancho Panza"@en ;"#,
@@ -234,11 +234,11 @@ fn a_node_has_the_shape_its_producer_gives_whatever_its_class_says() {
          PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
          PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
          <http://ex.org/shapes/Character> CLOSED {
-           a IRI * ; ex:name rdf:langString + ; ex:age xsd:integer ? ;
+           a IRI * ; ex:name [@en @es] + ; ex:age xsd:integer ? ;
            ex:rides @<http://ex.org/shapes/Mount> ?
          }
          <http://ex.org/shapes/Mount> CLOSED {
-           a IRI * ; ex:name rdf:langString + ; ex:species xsd:string
+           a IRI * ; ex:name [@en @es] + ; ex:species xsd:string
          }",
     )
     .expect("ShExC");

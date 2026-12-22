@@ -191,11 +191,15 @@ fn shacl_and_shex_make_one_schema() {
     // `http://xmlns.com/…` before `https://schema.org/…`: the first takes the name.
     assert_eq!(named("http://xmlns.com/foaf/0.1/name"), Some("name"));
     assert_eq!(named("https://schema.org/name"), Some("name_2"));
-    assert!(
-        names
-            .iter()
-            .any(|(n, o, c)| *n == "nick" && **o == Object::LangString && *c == Cardinality::Set)
-    );
+    // A column per language the shape lists, in the order of the tags.
+    for (name, tag) in [("nick_en", "en"), ("nick_es", "es")] {
+        assert!(
+            names.iter().any(|(n, o, c)| *n == name
+                && **o == Object::LangString(tag.into())
+                && *c == Cardinality::Set),
+            "{name}"
+        );
+    }
     let edges: Vec<String> = shacl
         .edges
         .iter()
@@ -504,6 +508,19 @@ fn a_graph_that_does_not_conform_is_refused_and_nothing_written() {
             format!("<{ex}acme> <{ex}founded> \"1999\"^^<{xsd}integer>"),
             U("not a value of Organization.founded"),
         ),
+        // A language the shape does not list has no column, and no text without a tag either.
+        (
+            format!("<{ex}bob> <{ex}motto> \"Neugierig\"@de"),
+            U("not a value of Person.motto_en"),
+        ),
+        (
+            format!("<{ex}acme> <https://schema.org/name> \"ACME\"@fr"),
+            U("not a value of Organization.name_en"),
+        ),
+        (
+            format!("<{ex}bob> <{ex}nick> \"Bobby\""),
+            U("not a value of Person.nick_en or Person.nick_es"),
+        ),
     ] {
         let line = format!("{extra} .\n");
         let t: Triple = NTriplesParser::new()
@@ -558,6 +575,166 @@ fn a_property_the_shape_forbids_is_refused() {
                 && reason.contains("has no column"),
             "{name}: {reason}"
         );
+    }
+}
+
+/// A shape that admits language-tagged strings and lists no language is refused: the languages
+/// are the columns, and only the shape can name them.
+#[test]
+fn a_tagged_property_with_no_language_is_refused() {
+    let shacl = shapes::shacl::from_turtle(
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .
+         @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+         <https://example.org/shapes/Thing> a sh:NodeShape ;
+           sh:property [ sh:path <https://example.org/p> ; sh:datatype rdf:langString ] .",
+    );
+    let shacl_empty = shapes::shacl::from_turtle(
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .
+         <https://example.org/shapes/Thing> a sh:NodeShape ;
+           sh:property [ sh:path <https://example.org/p> ; sh:languageIn () ] .",
+    );
+    let shex = shapes::shex::from_compact(
+        "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+         <https://example.org/shapes/Thing> { <https://example.org/p> rdf:langString * }",
+    );
+    let shex_json = shapes::shex::from_json(
+        r#"{ "@context": "http://www.w3.org/ns/shex.jsonld", "type": "Schema", "shapes": [
+             { "type": "ShapeDecl", "id": "https://example.org/shapes/Thing",
+               "shapeExpr": { "type": "Shape", "expression": {
+                 "type": "TripleConstraint", "predicate": "https://example.org/p",
+                 "valueExpr": { "type": "NodeConstraint",
+                   "datatype": "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" } } } } ] }"#,
+    );
+    let shex_stem = shapes::shex::from_compact(
+        "<https://example.org/shapes/Thing> { <https://example.org/p> [@en~] * }",
+    );
+    for (name, refused) in [
+        ("ShExC language stem", shex_stem),
+        ("SHACL sh:datatype", shacl),
+        ("SHACL empty sh:languageIn", shacl_empty),
+        ("ShExC", shex),
+        ("ShExJ", shex_json),
+    ] {
+        let Err(Error::Shapes(reason)) = refused else {
+            panic!("{name}: a tagged property with no language is refused");
+        };
+        assert!(
+            reason.contains("<https://example.org/shapes/Thing>")
+                && reason.contains("<https://example.org/p>")
+                && reason.contains("lists no language"),
+            "{name}: {reason}"
+        );
+    }
+}
+
+const TAGGED_SHACL: &str = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/> .
+<https://example.org/shapes/Book> a sh:NodeShape ;
+  sh:property [ sh:path ex:title ; sh:datatype rdf:langString ; sh:languageIn ( "es" "en" "en-GB" ) ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:subtitle ; sh:languageIn ( "en" ) ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:published ; sh:datatype xsd:gYear ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:price ; sh:datatype xsd:decimal ; sh:maxCount 1 ] .
+"#;
+
+const TAGGED_SHEX: &str = "PREFIX ex: <https://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+<https://example.org/shapes/Book> {
+  ex:title [@en-GB @es @en] + ;
+  ex:subtitle [@en] ? ;
+  ex:published xsd:gYear ? ;
+  ex:price xsd:decimal ?
+}";
+
+/// Lexical forms no canonical form would give back: each comes back as it was written.
+const TAGGED_DATA: &str = r#"@prefix ex: <https://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:quijote ex:title "Don Quijote"@es, "Don Quixote"@en, "Don Quixote"@en-GB, "El ingenioso hidalgo"@es ;
+  ex:subtitle "The ingenious gentleman"@en ; ex:published "1605"^^xsd:gYear ; ex:price "12.50"^^xsd:decimal .
+ex:gilgamesh ex:title "Gilgamesh"@en ; ex:published "-2100"^^xsd:gYear .
+ex:beowulf ex:title "Beowulf"@en ; ex:published "0999Z"^^xsd:gYear .
+"#;
+
+/// **Only GraphAr's own types.** A language-tagged string is a `string` column per language, its tag
+/// the mapping's constant, and a year and a decimal are their lexical forms: the graph declares no
+/// user-defined type, and every literal comes back exactly as it was written, tag and form.
+#[test]
+fn every_language_is_a_column_and_every_literal_comes_back_exactly() {
+    let nodes: HashMap<String, String> = ["quijote", "gilgamesh", "beowulf"]
+        .map(|s| (format!("https://example.org/{s}"), "Book".to_owned()))
+        .into_iter()
+        .collect();
+    let given = turtle(TAGGED_DATA);
+    for (name, shapes) in [
+        (
+            "SHACL",
+            shapes::shacl::from_turtle(TAGGED_SHACL).expect("SHACL"),
+        ),
+        (
+            "ShExC",
+            shapes::shex::from_compact(TAGGED_SHEX).expect("ShExC"),
+        ),
+    ] {
+        let book = shapes.schema().vertex("Book").expect("Book");
+        let columns: Vec<(&str, &Object, Cardinality)> = book
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), &c.object, c.cardinality))
+            .collect();
+        let tag = |t: &str| Object::LangString(t.to_owned());
+        let xsd = |t: &str| Object::Literal(format!("http://www.w3.org/2001/XMLSchema#{t}"));
+        assert_eq!(
+            columns,
+            [
+                ("price", &xsd("decimal"), Cardinality::Single),
+                ("published", &xsd("gYear"), Cardinality::Single),
+                ("subtitle_en", &tag("en"), Cardinality::Single),
+                ("title_en", &tag("en"), Cardinality::Set),
+                ("title_en_gb", &tag("en-gb"), Cardinality::Set),
+                ("title_es", &tag("es"), Cardinality::Set),
+            ],
+            "{name}"
+        );
+        for chunk_size in [1, 2, 1 << 20] {
+            let store = InMemory::new();
+            let root = Path::from("g");
+            let options = Options {
+                chunk_size,
+                ..Options::default()
+            };
+            let written = block_on(write(
+                &store,
+                &root,
+                &shapes,
+                subjects(&nodes, sorted(given.clone())),
+                &options,
+            ))
+            .unwrap_or_else(|e| panic!("{name}, chunk {chunk_size}: {e}"));
+            assert!(
+                written.info.version.user_define_types.is_empty(),
+                "{name}: {:?}",
+                written.info.version
+            );
+            for v in &written.info.vertices {
+                assert!(v.version.user_define_types.is_empty());
+                for p in v.property_groups.iter().flat_map(|g| &g.properties) {
+                    assert!(
+                        !matches!(p.data_type, graphar_info::DataType::UserDefined(_)),
+                        "{name}: {} is {:?}",
+                        p.name,
+                        p.data_type
+                    );
+                }
+            }
+            let back = block_on(read(&store, &root, &written.info, shapes.schema())).expect("read");
+            let exact = |t: Vec<Triple>| t.iter().map(ToString::to_string).collect::<BTreeSet<_>>();
+            assert_eq!(
+                exact(back),
+                exact(given.clone()),
+                "{name}, chunk {chunk_size}"
+            );
+        }
     }
 }
 

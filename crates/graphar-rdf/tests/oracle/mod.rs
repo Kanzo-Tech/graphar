@@ -102,21 +102,16 @@ impl Rows {
                 datatype,
             } => match (self.get(attribute, row)?, datatype) {
                 (Some(t), None) => Some(Term::from(Literal::new_simple_literal(t))),
-                (Some(t), Some(dt)) if dt == XSD_G_YEAR => {
-                    Some(Term::from(Literal::new_typed_literal(g_year(t), iri(dt)?)))
-                }
                 (Some(t), Some(dt)) => Some(Term::from(Literal::new_typed_literal(t, iri(dt)?))),
                 (None, _) => None,
             },
-            Expr::LangLiteral { value, lang } => {
-                match (self.get(value, row)?, self.get(lang, row)?) {
-                    (Some(v), Some(l)) => Some(Term::from(
-                        Literal::new_language_tagged_literal(v, l)
-                            .map_err(|e| Error::Invalid(e.to_string()))?,
-                    )),
-                    _ => None,
-                }
-            }
+            Expr::LangLiteral { attribute, lang } => match self.get(attribute, row)? {
+                Some(v) => Some(Term::from(
+                    Literal::new_language_tagged_literal(v, lang)
+                        .map_err(|e| Error::Invalid(e.to_string()))?,
+                )),
+                None => None,
+            },
         })
     }
 }
@@ -134,7 +129,7 @@ async fn rows(
         Source::Table { table } => {
             let t = cached(store, root, info, tables, table).await?;
             for (field, array) in t.schema().fields().iter().zip(t.columns()) {
-                if !matches!(array.data_type(), Arrow::List(_) | Arrow::Struct(_)) {
+                if !matches!(array.data_type(), Arrow::List(_)) {
                     attributes.insert(field.name().clone(), lexical(array)?);
                 }
             }
@@ -143,7 +138,7 @@ async fn rows(
                 attributes,
             })
         }
-        Source::Unnest { table, column, .. } | Source::Fields { table, column } => {
+        Source::Unnest { table, column } => {
             let t = cached(store, root, info, tables, table).await?;
             let subjects = lexical(
                 t.column_by_name(SUBJECT)
@@ -182,22 +177,7 @@ async fn rows(
                 SUBJECT.to_owned(),
                 owners.iter().map(|&r| subjects[r].clone()).collect(),
             );
-            if let Arrow::Struct(_) = values.data_type() {
-                let s = values.as_struct();
-                let field = |i: usize| -> Result<Vec<Option<String>>, Error> {
-                    let mut v = lexical(s.column(i))?;
-                    for (r, x) in v.iter_mut().enumerate() {
-                        if s.is_null(r) {
-                            *x = None;
-                        }
-                    }
-                    Ok(v)
-                };
-                attributes.insert("value".to_owned(), field(0)?);
-                attributes.insert("lang".to_owned(), field(1)?);
-            } else {
-                attributes.insert("value".to_owned(), lexical(&values)?);
-            }
+            attributes.insert("value".to_owned(), lexical(&values)?);
             Ok(Rows {
                 len: owners.len(),
                 attributes,
@@ -368,18 +348,6 @@ fn lexical(array: &ArrayRef) -> Result<Vec<Option<String>>, Error> {
         }),
         other => return Err(Error::Invalid(format!("a column of {other}"))),
     })
-}
-
-const XSD_G_YEAR: &str = "http://www.w3.org/2001/XMLSchema#gYear";
-
-/// XML Schema 1.1's canonical form of a year (§3.3.11, `yearFrag`) from its number as Arrow shows
-/// it: four digits at least, zero-padded, and `-` before a year before 0. The column holds the
-/// number (the user-defined `year`), and only the mapping's datatype says it is one.
-fn g_year(shown: &str) -> String {
-    let (sign, digits) = shown
-        .strip_prefix('-')
-        .map_or(("", shown), |digits| ("-", digits));
-    format!("{sign}{digits:0>4}")
 }
 
 /// XML Schema 1.1's canonical form of a double (§3.3.5.2), written out from its definition rather
