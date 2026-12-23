@@ -498,14 +498,22 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
       // Each pair as two ids, its part, and its row in the part, ordered by source and destination.
       const src = ident(SRC_INDEX_COL);
       const dst = ident(DST_INDEX_COL);
+      // Two statements: DuckDB 1.5 spills each, and runs out of 512 MB with the window over the joins
+      // in one (1.7 M pairs of UniProt's human proteome, December 2026).
+      const ids = `${table}_ids`;
+      temporary.push(ids);
+      await q(
+        `CREATE OR REPLACE TEMP TABLE ${ident(ids)} AS SELECT ` +
+          `CASE WHEN s.${vertex} IS NULL THEN error('<' || p.source || ${lit(`> is not a row of ${e.source}: the edge ${triple}`)}) ELSE s.${vertex} END AS ${src}, ` +
+          `CASE WHEN d.${vertex} IS NULL THEN error('<' || p.destination || ${lit(`> is not a row of ${e.destination}: the edge ${triple}`)}) ELSE d.${vertex} END AS ${dst} ` +
+          `FROM (${pairs}) AS p LEFT JOIN ${ident(sources)} AS s ON s.${ident(KEY)} = p.source LEFT JOIN ${ident(destinations)} AS d ON d.${ident(KEY)} = p.destination`,
+      );
       await q(
         `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT *, ` +
           `CAST(${src} // ${info.src_chunk_size} AS BIGINT) AS part, ` +
-          `CAST(row_number() OVER (PARTITION BY ${src} // ${info.src_chunk_size} ORDER BY ${src}, ${dst}) - 1 AS BIGINT) AS r FROM (SELECT ` +
-          `CASE WHEN s.${vertex} IS NULL THEN error('<' || p.source || ${lit(`> is not a row of ${e.source}: the edge ${triple}`)}) ELSE s.${vertex} END AS ${src}, ` +
-          `CASE WHEN d.${vertex} IS NULL THEN error('<' || p.destination || ${lit(`> is not a row of ${e.destination}: the edge ${triple}`)}) ELSE d.${vertex} END AS ${dst} ` +
-          `FROM (${pairs}) AS p LEFT JOIN ${ident(sources)} AS s ON s.${ident(KEY)} = p.source LEFT JOIN ${ident(destinations)} AS d ON d.${ident(KEY)} = p.destination)`,
+          `CAST(row_number() OVER (PARTITION BY ${src} // ${info.src_chunk_size} ORDER BY ${src}, ${dst}) - 1 AS BIGINT) AS r FROM ${ident(ids)}`,
       );
+      await q(`DROP TABLE ${ident(ids)}`);
       if (e.min > 0) {
         await q(
           `SELECT ${KEY_ERROR(triple, 'coalesce(c.n, 0)', e.min)} FROM ${ident(sources)} AS s LEFT JOIN ` +
@@ -536,6 +544,8 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
         }
       }
       await putting(edgeVertexCount(info, adj), count(vertices));
+      // Put, the type's pairs are needed no more: the next type's are not held beside them.
+      await q(`DROP TABLE ${ident(table)}`);
     }
 
     for (const [path, text] of layout.files) await putting(path, new TextEncoder().encode(text));
