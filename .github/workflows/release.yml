@@ -13,17 +13,33 @@ name: release
 # so `latest` stays where it was. crates.io has no dist-tags; a prerelease version is skipped by
 # default resolution there.
 #
-# SECRETS the owner adds (Settings -> Secrets and variables -> Actions):
+# SECRET the owner adds (Settings -> Secrets and variables -> Actions):
 #   CRATES_IO_TOKEN   a crates.io token with the `publish-new` and `publish-update` scopes
-#   NPM_TOKEN         an npm automation token that can publish under @kanzo-tech
-# npm provenance is on: the job has `id-token: write`, and npm rejects (422) a package whose
-# `repository.url` does not match this repository. It does.
+# npm needs no secret: it is trusted publishing, by OIDC. On npmjs.com, @kanzo-tech/graphar ->
+# Settings -> Trusted Publisher names GitHub Actions, Kanzo-Tech/graphar, `release.yml`, no
+# environment; the job's `id-token: write` proves it is this workflow, and npm signs provenance.
+# It needs npm 11.5.1 or later, which Node 24 ships. npm rejects (422) a package whose
+# `repository.url` does not match this repository. It does. What would reverse it: a registry or
+# a host without OIDC, which brings back a token in a secret (npm stops tokens that bypass 2FA
+# from publishing, January 2027).
+#
+# RUN BY HAND (Actions -> release -> Run workflow, with a tag) it publishes that tag to npm alone:
+# the npm job of a release that failed, without publishing its crates or its release again. The
+# tag's commit has passed CI in the release's own run.
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, published to npm alone (v0.1.0-alpha.10)
+        required: true
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
+env:
+  TAG: ${{ github.event_name == 'release' && github.ref_name || inputs.tag }}
+
+concurrency: ${{ github.workflow }}-${{ github.event_name == 'release' && github.ref_name || inputs.tag }}
 
 permissions:
   contents: read
@@ -34,13 +50,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - run: rustup toolchain install
       - name: Tag, Cargo.toml and package.json agree
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          if [ "$GITHUB_REF_NAME" = "$version" ]; then
-            echo "tag \`$GITHUB_REF_NAME\` does not start with v" >&2
+          version="${TAG#v}"
+          if [ "$TAG" = "$version" ]; then
+            echo "tag \`$TAG\` does not start with v" >&2
             exit 1
           fi
           bad=0
@@ -60,11 +78,13 @@ jobs:
   # The same chain CI runs on every PR, on the commit the tag names.
   ci:
     name: The CI chain passes on this commit
+    if: github.event_name == 'release'
     uses: ./.github/workflows/ci.yml
 
   crates:
     name: Publish to crates.io
     needs: [check, ci]
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,17 +107,21 @@ jobs:
   npm:
     name: Publish to npm
     needs: [check, ci]
+    # By hand, `ci` is skipped: the tag passed it in its release's run.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Signs the provenance statement.
+      # Trusted publishing: the OIDC token npm takes instead of a secret, and signs provenance with.
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
           registry-url: "https://registry.npmjs.org"
       - run: rustup toolchain install
@@ -112,11 +136,14 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           case "$version" in
             *-*) tag="${version#*-}"; tag="${tag%%.*}" ;;
             *)   tag="latest" ;;
           esac
-          pnpm --filter "./packages/*" publish --access public --provenance --tag "$tag" --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm --version
+          # npm, not pnpm, publishes: npm's CLI is the one npm documents trusted publishing for.
+          for dir in packages/*/; do
+            [ "$(jq -r '.private // false' "$dir/package.json")" = "true" ] && continue
+            (cd "$dir" && npm publish --access public --provenance --tag "$tag")
+          done
