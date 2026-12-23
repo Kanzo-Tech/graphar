@@ -174,6 +174,24 @@ const OFFSET_COL = '_graphArOffset';
 /** The column the writer joins edges on: the subject as the producer wrote it. */
 const KEY = '_graphar_key';
 
+/**
+ * The subjects of a vertex type the producer's query is asked for at a time. Its rows are pivoted
+ * there — a list column is a `list()` per subject, which DuckDB cannot spill — so what the write
+ * holds grows with this, not with the type: the Statement type of UniProt's human proteome (1.5 M
+ * subjects) needs more than 1 GB whole and fits in 512 MB at 2¹⁶ (December 2026). What would
+ * change it is an engine that spills a list aggregate, which makes the batch a chunk.
+ */
+const BATCH = 1 << 16;
+
+/**
+ * The rows of a Parquet row group the write asks the engine for. GraphAr leaves it to the writer;
+ * a reader skips a row group its filter excludes, and at 8192 a chunk of `_graphArVertexIndex` or of
+ * sources prunes to a few thousand rows, for 0.5% more bytes on the human proteome than DuckDB's
+ * 122 880 (December 2026). What would change it is a reader that prunes by page, which makes a
+ * larger row group free.
+ */
+const ROW_GROUP = 8192;
+
 /** Each write's temporary tables and files, its own, so two writes on one engine never meet. */
 let writes = 0;
 
@@ -286,17 +304,19 @@ const KEY_ERROR = (at: string, n: string, min: number): string =>
 /**
  * **Writes `source` as an Apache GraphAr graph** through `put`, each table copied out of `engine`
  * where its query answers it: per vertex type, its subjects numbered in the order of their
- * `subject` — a vertex's internal id — and copied a chunk at a time; per edge type, its pairs as
- * the two ids, ordered by source and then destination, a part per chunk of sources, with each
+ * `subject` — a vertex's internal id — and its rows asked for and copied a chunk at a time, each
+ * chunk a range of subjects of at most {@link BATCH} at a time, so a producer's GROUP BY holds a
+ * batch and not the type; per edge type, its pairs as the two ids, ordered by source and then
+ * destination, a part per chunk of sources, with each
  * part's offsets and counts; then `mapping.ttl`, the shape document and the information files, the
  * graph document last, so `attach` reads it back as GraphAr and `rdf` from `@kanzo-tech/graphar/rdf`
  * as RDF.
  *
  * **What is checked is what placing checks**, as `graphar-rdf`'s writer checks it: every table is
- * a type of the shapes and every column a predicate of its type; a single-valued column has at most
- * one value a subject; every subject has the minimum its shape requires of each column and edge
- * type, and the `rdf:type` of the class its shape fixes, and no other; every edge names a subject
- * of each of its types. A graph that breaks any of them is refused, naming the subject or the
+ * a type of the shapes and every column a predicate of its type; a subject is one row of its type;
+ * a single-valued column has at most one value a subject; every subject has the minimum its shape
+ * requires of each column and edge type, and the `rdf:type` of the class its shape fixes, and no
+ * other; every edge names a subject of each of its types. A graph that breaks any of them is refused, naming the subject or the
  * column, and its graph document is never put: what was put before is left, uncommitted.
  *
  * @throws {GraphArError} `unknown` for a table, a column or an edge type the shapes do not have;
@@ -335,7 +355,7 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
   /** `select`'s answer copied out as Parquet, and put at `path`. */
   const copy = async (select: string, path: string): Promise<void> => {
     const file = `graphar_write_${run}_${++files}.parquet`;
-    await q(`COPY (${select}) TO ${lit(file)} (FORMAT parquet, COMPRESSION snappy)`);
+    await q(`COPY (${select}) TO ${lit(file)} (FORMAT parquet, COMPRESSION snappy, ROW_GROUP_SIZE ${ROW_GROUP})`);
     try {
       const bytes = await engine.copyFileToBuffer(file);
       await putting(path, bytes);
@@ -377,18 +397,37 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
   try {
     // Vertices: each type numbered, then copied a chunk at a time.
     const counts: number[] = [];
+    const staged = ident(`graphar_write_${run}_chunk`);
+    temporary.push(`graphar_write_${run}_chunk`);
     for (const [i, v] of layout.vertices.entries()) {
       const info = vertexInfos.get(v.label)!;
       const group = info.property_groups[0]!;
       const table = `graphar_write_${run}_v${i}`;
       temporary.push(table);
       const n = tables.schema.nodes.findIndex((x) => x.label === v.label);
-      if (n < 0) {
-        const columns = v.columns.map((c) => `NULL AS ${ident(c.name)}`).join(', ');
-        await q(`CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT NULL::BIGINT AS ${ident(VERTEX_INDEX_COL)}, NULL::VARCHAR AS ${ident(KEY)}, NULL::VARCHAR AS subject${columns ? `, ${columns}` : ''} WHERE false`);
-      } else {
+      const vertex = ident(VERTEX_INDEX_COL);
+      const key = ident(KEY);
+      // The type's subjects alone, numbered in their order: the internal ids, and the keys its edges
+      // join on — all the write keeps of a type once its chunks are put. Only `subject` is asked of
+      // the producer's query, so the engine computes none of its columns here.
+      await q(
+        n < 0
+          ? `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT NULL::BIGINT AS ${vertex}, NULL::VARCHAR AS ${key} WHERE false`
+          : `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT CAST(row_number() OVER (ORDER BY k) - 1 AS BIGINT) AS ${vertex}, k AS ${key} ` +
+              `FROM (SELECT t.subject AS k FROM (${tables.vertices[n]!.sql}) AS t)`,
+      );
+      const rows = one(await q(`SELECT count(*) AS n FROM ${ident(table)}`));
+      counts[i] = rows;
+      if (n >= 0 && rows > 0) {
         const node = tables.schema.nodes[n]!;
         const sql = tables.vertices[n]!.sql;
+        // A subject is one row: two would be two vertices of one IRI, and a chunk's range of keys
+        // below could split them; none would be in no range at all.
+        await q(
+          `SELECT error(CASE WHEN k IS NULL THEN ${lit(`a row of ${v.label} has no subject`)} ` +
+            `ELSE '<' || k || ${lit(`> is more than one row of ${v.label}: a vertex type has one row a subject`)} END) ` +
+            `FROM (SELECT ${key} AS k FROM ${ident(table)} GROUP BY 1 HAVING count(*) > 1 OR k IS NULL LIMIT 1)`,
+        );
         const described = await q(`DESCRIBE SELECT * FROM (${sql})`);
         const typeOf = new Map<string, string>();
         for (let r = 0; r < described.numRows; r++) {
@@ -411,20 +450,29 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
           const classes = typed === null ? 'NULL' : member(typeOf.get(typed) ?? '') === null ? `[t.${ident(typed)}]` : `t.${ident(typed)}`;
           subject = `CASE WHEN NOT coalesce(list_contains(${classes}, ${lit(v.class)}), false) THEN error('<' || t.subject || ${lit(`> does not conform: ${v.label} fixes the class <${v.class}>, and it has no such rdf:type`)}) WHEN len(list_filter(${classes}, lambda c: c <> ${lit(v.class)})) > 0 THEN error('<' || t.subject || ${lit(`> has an rdf:type other than <${v.class}>, the class ${v.label} fixes`)}) ELSE ${subject} END`;
         }
-        await q(
-          `CREATE OR REPLACE TEMP TABLE ${ident(table)} AS SELECT CAST(row_number() OVER (ORDER BY t.subject) - 1 AS BIGINT) AS ${ident(VERTEX_INDEX_COL)}, ` +
-            `t.subject AS ${ident(KEY)}, ${subject} AS subject${cells.length ? `, ${cells.join(', ')}` : ''} ` +
-            `FROM (SELECT t.*, t.subject AS ${ident(KEY)} FROM (${sql}) AS t) AS t`,
+        // Each chunk a batch of subjects at a time: the producer's query asked for the batch's range
+        // of keys alone, which the engine pushes below a producer's GROUP BY, so what it holds is the
+        // batch's rows and not the type's. The batches of a chunk are staged in a table, which the
+        // engine spills, and the chunk is copied out of it.
+        const batch = Math.min(chunkSize, BATCH);
+        const ranges = await q(
+          `SELECT ${vertex} // ${chunkSize} AS c, min(${key}) AS lo, max(${key}) AS hi FROM ${ident(table)} ` +
+            `GROUP BY ${vertex} // ${chunkSize}, (${vertex} % ${chunkSize}) // ${batch} ORDER BY 1, 2`,
         );
-      }
-      const rows = one(await q(`SELECT count(*) AS n FROM ${ident(table)}`));
-      counts[i] = rows;
-      const columns = [VERTEX_INDEX_COL, 'subject', ...v.columns.map((c) => c.name)].map(ident).join(', ');
-      for (let k = 0; k * chunkSize < rows; k++) {
-        await copy(
-          `SELECT ${columns} FROM ${ident(table)} WHERE ${ident(VERTEX_INDEX_COL)} >= ${k * chunkSize} AND ${ident(VERTEX_INDEX_COL)} < ${(k + 1) * chunkSize} ORDER BY ${ident(VERTEX_INDEX_COL)}`,
-          vertexChunk(info, group, k),
-        );
+        const columns = [VERTEX_INDEX_COL, 'subject', ...v.columns.map((c) => c.name)].map(ident).join(', ');
+        const rowsOf = (lo: unknown, hi: unknown): string =>
+          `SELECT ${vertex}, ${subject} AS subject${cells.length ? `, ${cells.join(', ')}` : ''} ` +
+          `FROM (SELECT t.*, t.subject AS ${key} FROM (${sql}) AS t WHERE t.subject BETWEEN ${lit(String(lo))} AND ${lit(String(hi))}) AS t ` +
+          `JOIN ${ident(table)} USING (${key})`;
+        for (let r = 0; r < ranges.numRows; r++) {
+          const c = Number(ranges.getChild('c')!.get(r));
+          const first = r === 0 || Number(ranges.getChild('c')!.get(r - 1)) !== c;
+          const rowsSql = rowsOf(ranges.getChild('lo')!.get(r), ranges.getChild('hi')!.get(r));
+          await q(first ? `CREATE OR REPLACE TEMP TABLE ${staged} AS ${rowsSql}` : `INSERT INTO ${staged} ${rowsSql}`);
+          const last = r === ranges.numRows - 1 || Number(ranges.getChild('c')!.get(r + 1)) !== c;
+          if (last) await copy(`SELECT ${columns} FROM ${staged} ORDER BY ${vertex}`, vertexChunk(info, group, c));
+        }
+        await q(`DROP TABLE IF EXISTS ${staged}`);
       }
       await putting(vertexCount(info), count(rows));
     }

@@ -168,6 +168,15 @@ describe('write refuses', () => {
     expect(paths).toEqual([]);
   });
 
+  it('a subject that is more than one row of its type, and puts no graph document', async () => {
+    const { put, paths } = await directory();
+    const given = tables();
+    const twice: Tables = { ...given, vertices: [{ label: 'Person', sql: `SELECT * FROM (${given.vertices[0]!.sql}) UNION ALL SELECT * FROM (${given.vertices[0]!.sql}) WHERE subject = '${EX}bob'` }, given.vertices[1]!] };
+    const err = await write(await engine(), put, { shapes: await shacl(), tables: twice }).catch((x: unknown) => x);
+    expect(String(err)).toContain(`<${EX}bob> is more than one row of Person`);
+    expect(paths).not.toContain('graph.graph.yml');
+  });
+
   it('a put that rejects, with its reason', async () => {
     const put: Put = async () => {
       throw new Error('the store is full');
@@ -266,5 +275,35 @@ PREFIX xsd: <${XSD}>
     const err = await write(await engine(), put, { shapes, tables: tables({ int: `${XSD}integer` }) }).catch((x: unknown) => x);
     expect(err).toMatchObject({ name: 'GraphArError', code: 'ambiguous' });
     expect(paths).toEqual([]);
+  });
+});
+
+/** A type of more subjects than the write asks its producer for at a time: one chunk, of several batches. */
+describe('write a vertex type larger than a batch', () => {
+  it('numbers and copies every subject once, in order, in row groups of 8192', async () => {
+    const shapes: Shapes = { syntax: 'shexc', text: await readFile(join(DATA, 'people.shex'), 'utf8') };
+    const { dir, put, paths } = await directory();
+    // As a producer pivots triples: a GROUP BY a subject, so the batch's range is pushed below it.
+    const persons =
+      `SELECT subject, any_value(type) AS type, min(age) AS age FROM (SELECT '${EX}p' || lpad(i::VARCHAR, 6, '0') AS subject, ` +
+      `'${EX}Person' AS type, i AS age FROM range(70000) AS r(i)) GROUP BY subject`;
+    const given: Tables = {
+      schema: { nodes: [{ label: 'Person', properties: [{ name: 'type', iri: RDF_TYPE }, { name: 'age', iri: `${EX}age` }] }], edges: [] },
+      vertices: [{ label: 'Person', sql: persons }],
+      edges: [],
+    };
+    const written = await write(await engine(), put, { shapes, tables: given });
+    expect(written.vertices).toContainEqual(['Person', 70000]);
+    const chunk = paths.filter((p) => p.startsWith('vertex/Person/properties/'));
+    expect(chunk).toHaveLength(1);
+    const file = `${dir}/${chunk[0]}`;
+    const e = await engine();
+    const [rows] = await e.rows(
+      `SELECT count(*)::INTEGER AS n, count(DISTINCT _graphArVertexIndex)::INTEGER AS ids, max(_graphArVertexIndex)::INTEGER AS last, ` +
+        `count(*) FILTER (WHERE age <> _graphArVertexIndex)::INTEGER AS misplaced FROM read_parquet('${file}')`,
+    );
+    expect(rows).toEqual({ n: 70000, ids: 70000, last: 69999, misplaced: 0 });
+    const [groups] = await e.rows(`SELECT max(row_group_num_rows)::INTEGER AS most FROM parquet_metadata('${file}')`);
+    expect(groups).toEqual({ most: 8192 });
   });
 });
