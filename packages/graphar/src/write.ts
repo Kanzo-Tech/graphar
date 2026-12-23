@@ -105,6 +105,23 @@ export interface WriteOptions {
   readonly name?: string;
   /** The rows of each chunk: 2²⁰ by default. */
   readonly chunkSize?: number;
+  /**
+   * The subjects of a vertex type its query is asked for at a time: 2¹⁶ by default, and never more
+   * than a chunk. A producer pivots its rows there — a list column is a `list()` per subject, which
+   * DuckDB cannot spill — so what the write holds grows with this, not with the type: the
+   * Statement type of UniProt's human proteome (1.5 M subjects) needs more than 1 GB whole and fits
+   * in 512 MB at 2¹⁶, while a smaller batch asks the query more times (December 2026). What would
+   * change the default is an engine that spills a list aggregate, which makes the batch a chunk.
+   */
+  readonly batchSize?: number;
+  /**
+   * The rows of each Parquet row group: 8192 by default, which DuckDB rounds up to a multiple of its
+   * vector of 2048 rows. GraphAr leaves it to the writer; a reader skips a row group its filter
+   * excludes, and at 8192 a chunk prunes to a few thousand rows, for 0.5% more bytes on the human
+   * proteome than DuckDB's 122 880 (December 2026). What would change the default is a reader that
+   * prunes by page, which makes a larger row group free.
+   */
+  readonly rowGroupSize?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -173,24 +190,6 @@ const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const OFFSET_COL = '_graphArOffset';
 /** The column the writer joins edges on: the subject as the producer wrote it. */
 const KEY = '_graphar_key';
-
-/**
- * The subjects of a vertex type the producer's query is asked for at a time. Its rows are pivoted
- * there — a list column is a `list()` per subject, which DuckDB cannot spill — so what the write
- * holds grows with this, not with the type: the Statement type of UniProt's human proteome (1.5 M
- * subjects) needs more than 1 GB whole and fits in 512 MB at 2¹⁶ (December 2026). What would
- * change it is an engine that spills a list aggregate, which makes the batch a chunk.
- */
-const BATCH = 1 << 16;
-
-/**
- * The rows of a Parquet row group the write asks the engine for. GraphAr leaves it to the writer;
- * a reader skips a row group its filter excludes, and at 8192 a chunk of `_graphArVertexIndex` or of
- * sources prunes to a few thousand rows, for 0.5% more bytes on the human proteome than DuckDB's
- * 122 880 (December 2026). What would change it is a reader that prunes by page, which makes a
- * larger row group free.
- */
-const ROW_GROUP = 8192;
 
 /** Each write's temporary tables and files, its own, so two writes on one engine never meet. */
 let writes = 0;
@@ -305,7 +304,7 @@ const KEY_ERROR = (at: string, n: string, min: number): string =>
  * **Writes `source` as an Apache GraphAr graph** through `put`, each table copied out of `engine`
  * where its query answers it: per vertex type, its subjects numbered in the order of their
  * `subject` — a vertex's internal id — and its rows asked for and copied a chunk at a time, each
- * chunk a range of subjects of at most {@link BATCH} at a time, so a producer's GROUP BY holds a
+ * chunk a range of subjects of at most {@link WriteOptions.batchSize} at a time, so a producer's GROUP BY holds a
  * batch and not the type; per edge type, its pairs as the two ids, ordered by source and then
  * destination, a part per chunk of sources, with each
  * part's offsets and counts; then `mapping.ttl`, the shape document and the information files, the
@@ -324,8 +323,10 @@ const KEY_ERROR = (at: string, n: string, min: number): string =>
  *   it came. An abort rejects with the signal's reason.
  */
 export async function write(engine: Engine, put: Put, source: Source, options: WriteOptions = {}): Promise<Written> {
-  const { name = 'graph', chunkSize = 1 << 20, signal } = options;
-  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new RangeError(`chunk size ${chunkSize} is not a count of rows`);
+  const { name = 'graph', chunkSize = 1 << 20, batchSize = 1 << 16, rowGroupSize = 8192, signal } = options;
+  for (const [what, n] of [['chunk size', chunkSize], ['batch size', batchSize], ['row group size', rowGroupSize]] as const) {
+    if (!Number.isSafeInteger(n) || n < 1) throw new RangeError(`${what} ${n} is not a count of rows`);
+  }
   await initWriter();
   signal?.throwIfAborted();
   const quiet = new AbortController().signal;
@@ -355,7 +356,7 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
   /** `select`'s answer copied out as Parquet, and put at `path`. */
   const copy = async (select: string, path: string): Promise<void> => {
     const file = `graphar_write_${run}_${++files}.parquet`;
-    await q(`COPY (${select}) TO ${lit(file)} (FORMAT parquet, COMPRESSION snappy, ROW_GROUP_SIZE ${ROW_GROUP})`);
+    await q(`COPY (${select}) TO ${lit(file)} (FORMAT parquet, COMPRESSION snappy, ROW_GROUP_SIZE ${rowGroupSize})`);
     try {
       const bytes = await engine.copyFileToBuffer(file);
       await putting(path, bytes);
@@ -454,7 +455,7 @@ export async function write(engine: Engine, put: Put, source: Source, options: W
         // of keys alone, which the engine pushes below a producer's GROUP BY, so what it holds is the
         // batch's rows and not the type's. The batches of a chunk are staged in a table, which the
         // engine spills, and the chunk is copied out of it.
-        const batch = Math.min(chunkSize, BATCH);
+        const batch = Math.min(chunkSize, batchSize);
         const ranges = await q(
           `SELECT ${vertex} // ${chunkSize} AS c, min(${key}) AS lo, max(${key}) AS hi FROM ${ident(table)} ` +
             `GROUP BY ${vertex} // ${chunkSize}, (${vertex} % ${chunkSize}) // ${batch} ORDER BY 1, 2`,

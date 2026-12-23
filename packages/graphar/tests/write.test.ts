@@ -278,22 +278,22 @@ PREFIX xsd: <${XSD}>
   });
 });
 
-/** A type of more subjects than the write asks its producer for at a time: one chunk, of several batches. */
+/** A type of more subjects than the write asks its producer for at a time: one chunk, of 10 batches. */
 describe('write a vertex type larger than a batch', () => {
-  it('numbers and copies every subject once, in order, in row groups of 8192', async () => {
+  it('numbers and copies every subject once, in order, in the row groups asked for', async () => {
     const shapes: Shapes = { syntax: 'shexc', text: await readFile(join(DATA, 'people.shex'), 'utf8') };
     const { dir, put, paths } = await directory();
     // As a producer pivots triples: a GROUP BY a subject, so the batch's range is pushed below it.
     const persons =
       `SELECT subject, any_value(type) AS type, min(age) AS age FROM (SELECT '${EX}p' || lpad(i::VARCHAR, 6, '0') AS subject, ` +
-      `'${EX}Person' AS type, i AS age FROM range(70000) AS r(i)) GROUP BY subject`;
+      `'${EX}Person' AS type, i AS age FROM range(5000) AS r(i)) GROUP BY subject`;
     const given: Tables = {
       schema: { nodes: [{ label: 'Person', properties: [{ name: 'type', iri: RDF_TYPE }, { name: 'age', iri: `${EX}age` }] }], edges: [] },
       vertices: [{ label: 'Person', sql: persons }],
       edges: [],
     };
-    const written = await write(await engine(), put, { shapes, tables: given });
-    expect(written.vertices).toContainEqual(['Person', 70000]);
+    const written = await write(await engine(), put, { shapes, tables: given }, { batchSize: 512, rowGroupSize: 2048 });
+    expect(written.vertices).toContainEqual(['Person', 5000]);
     const chunk = paths.filter((p) => p.startsWith('vertex/Person/properties/'));
     expect(chunk).toHaveLength(1);
     const file = `${dir}/${chunk[0]}`;
@@ -302,8 +302,8 @@ describe('write a vertex type larger than a batch', () => {
       `SELECT count(*)::INTEGER AS n, count(DISTINCT _graphArVertexIndex)::INTEGER AS ids, max(_graphArVertexIndex)::INTEGER AS last, ` +
         `count(*) FILTER (WHERE age <> _graphArVertexIndex)::INTEGER AS misplaced FROM read_parquet('${file}')`,
     );
-    expect(rows).toEqual({ n: 70000, ids: 70000, last: 69999, misplaced: 0 });
+    expect(rows).toEqual({ n: 5000, ids: 5000, last: 4999, misplaced: 0 });
     const [groups] = await e.rows(`SELECT max(row_group_num_rows)::INTEGER AS most FROM parquet_metadata('${file}')`);
-    expect(groups).toEqual({ most: 8192 });
+    expect(groups).toEqual({ most: 2048 });
   });
 });
