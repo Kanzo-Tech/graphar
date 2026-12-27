@@ -115,13 +115,15 @@ describe.each([
     expect(p('name_2')).toEqual({ iri: 'https://schema.org/name', termType: 'Literal', datatype: `${XSD}string` });
     expect(p('age')).toEqual({ iri: 'https://example.org/age', termType: 'Literal', datatype: `${XSD}integer` });
     expect(p('graduated')).toEqual({ iri: 'https://example.org/graduated', termType: 'Literal', datatype: `${XSD}gYear` });
-    // A year is a `string` in GraphAr's words: GraphAr has no year, and the mapping says what it is.
+    // A year is a `string` in GraphAr's words, GraphAr having no year, and a number in the reading's
+    // table, because the mapping says it is a year.
+    expect(g.vertexTypes.find((v) => v.type === 'Person')!.properties.find((x) => x.name === 'graduated')!.dataType).toBe('string');
     const graduated = person.properties.find((x) => x.name === 'graduated')!;
-    expect([graduated.dataType, graduated.type]).toEqual(['string', 'VARCHAR']);
+    expect([graduated.dataType, graduated.type, graduated.stats?.min, graduated.stats?.max]).toEqual(['int64', 'BIGINT', undefined, undefined]);
     // Each family by its guard.
     const by = (guard: (p: Property) => boolean) => person.properties.filter(guard).map((x) => x.name).sort();
     expect(by(isTemporal)).toEqual(['born', 'joined']);
-    expect(by(isNumeric)).toEqual(['age', 'height']);
+    expect(by(isNumeric)).toEqual(['age', 'graduated', 'height']);
     expect(p('homepage')).toEqual({ iri: 'https://example.org/homepage', termType: 'IRI', datatype: undefined });
     // A tagged string is a column per language, the tag the mapping's: a set has its own triples
     // map, matched by its name, and a single one is its type's.
@@ -135,6 +137,30 @@ describe.each([
       ['Person_knows_Person', 'https://example.org/knows'],
       ['Person_worksFor_Organization', 'https://example.org/worksFor'],
     ]);
+  });
+
+  it('reads a year as its number in the table, and as its lexical form in a triple', async () => {
+    const person = r.vertexTypes.find((v) => v.type === 'Person')!;
+    const raw = g.vertexTypes.find((v) => v.type === 'Person')!;
+    const years = await e.rows(`SELECT graduated FROM ${person.table} ORDER BY ${person.index}`);
+    const texts = await e.rows(`SELECT graduated FROM ${raw.table} ORDER BY ${raw.index}`);
+    expect(years.map((y) => (y.graduated === null ? null : Number(y.graduated)))).toEqual(
+      texts.map((t) => (t.graduated === null ? null : Number(/^-?\d+/.exec(String(t.graduated))![0]))),
+    );
+    expect(texts.map((t) => t.graduated)).toContain('0999');
+    // A brush is a comparison of numbers, with no cast in it.
+    const brushed = await e.rows(`SELECT count(*)::INTEGER AS n FROM ${person.table} WHERE graduated BETWEEN 990 AND 1000`);
+    expect(brushed[0]?.n).toBe(1);
+  });
+
+  it('refuses a year that is not one when it is read, naming the column and the value', async () => {
+    const person = g.vertexTypes.find((v) => v.type === 'Person')!;
+    const forged = {
+      ...g,
+      vertexTypes: g.vertexTypes.map((v) => (v === person ? { ...v, table: `(SELECT * REPLACE ('16x' AS graduated) FROM ${v.table})` } : v)),
+    };
+    const table = (await rdf(forged))!.vertexTypes.find((v) => v.type === 'Person')!.table;
+    await expect(e.rows(`SELECT graduated FROM ${table}`)).rejects.toThrow('`Person`.`graduated` is an xsd:gYear and holds 16x, which is no year');
   });
 
   it('labels what the shapes label, and nothing else', () => {
